@@ -14,12 +14,19 @@
  *   domain by itself, so both are attached here and linked to the GPU device for runtime
  *   PM, and so is the GPU's S2MPU (pKVM stage-2 MPU), which must be powered while the GPU
  *   does DMA.
- * - DVFS only while the GPU is powered: ACPM times out (and the SoC panics) when asked to
- *   change a powered-off GPU's clocks; requests are deferred to the next power-up.
- *   "Powered" is what the PMU says (cal_pd_status), not only runtime PM, and no request
- *   goes to ACPM from the start of a system suspend until the system is back: after a
- *   deep sleep a deferred request found the domain off, with runtime PM still counting it
- *   on, and ACPM's silence took the phone down (2026-10-29).
+ * - DVFS only while the GPU's clocks are powered, as kbase does it: the shader clocks
+ *   live in the *cores* domain (pd-embedded_g3d, the DT's g3d_genpd_name), under the top
+ *   one. A rate change is made holding that domain (runtime PM) and its exynos-pd access
+ *   lock, with the PMU saying it is on; otherwise it waits for the domain's next power-up.
+ *   Asked to change a clock in a powered-off block, ACPM's core hangs (APM watchdog reset:
+ *   2026-10-29, a change deferred while the GPU slept ran when only the top domain was
+ *   back). Nor does a request go to ACPM from the start of a system suspend until the
+ *   system is back.
+ * - ACPM is told when the GPU is powered (as kbase does): its firmware polls the GPU's
+ *   temperature sensor for the thermal governor, and a poll of the powered-off GPU block
+ *   hangs the APM core itself (APM watchdog reset, ACPM silent before that: 2026-10-29,
+ *   after deep sleeps, twice). "Off" goes before every power-down, "on" after every
+ *   power-up.
  * - Bus protection: after every power-up of the top domain, a secure-monitor call sets
  *   the SoC's protection config for the GPU master (as kbase does); without it the
  *   GPU's memory accesses fail with bus errors.
@@ -48,6 +55,10 @@
 extern int cal_dfs_set_rate(unsigned int id, unsigned long rate);
 extern unsigned long cal_dfs_get_rate(unsigned int id);
 extern int cal_pd_status(unsigned int id);
+#include <soc/google/exynos-pd.h>
+/* gs_thermal: ACPM's thermal governor told whether a zone's block is powered */
+extern int set_acpm_tj_power_status(int tzid, bool on);
+#define TZ_GPU_ID	3	/* enum tmu_grp_idx_t (soc/google/gs_tmu_v3.h): BIG, MID, LIT, GPU */
 
 #define GPU_COMPATIBLE	"arm,malit6xx"
 
@@ -96,7 +107,7 @@ static struct {
 	 */
 	struct mutex lock;		/* cur, pending, sleeping, ACPM calls */
 	bool sleeping;			/* a system suspend is under way: no ACPM calls */
-	u32 top_pd_cal;			/* the top domain's PMU id (DT cal_id), 0 if unknown */
+	struct exynos_pm_domain *cores_xpd;	/* the cores domain, as exynos-pd has it */
 	struct notifier_block pm_nb;
 	bool pm_nb_added;
 	int pending;			/* level to apply at power-up, -1 if none */
@@ -115,6 +126,8 @@ static struct {
 	bool held;		/* always_on: runtime PM references on the suppliers */
 	struct notifier_block top_nb;
 	bool top_nb_added;
+	struct notifier_block cores_nb;
+	bool cores_nb_added;
 } g;
 
 static void set_gpu_protection(bool enable)
@@ -127,15 +140,18 @@ static void set_gpu_protection(bool enable)
 		dev_err(g.dev, "SMC_PROTECTION_SET(G3D, %d) failed: %#lx\n", enable, res.a0);
 }
 
-/* May run in atomic context (IRQ-safe domain): SMCs only, ACPM work is deferred. */
+/*
+ * The top domain's power changes. Exynos domains are not IRQ-safe (exynos-pd powers them
+ * under a mutex), so this runs in process context and may talk to ACPM; DVFS still waits
+ * for pending_work (the order kbase keeps: GPU powered, ACPM told, then the clocks).
+ */
 static int top_domain_notify(struct notifier_block *nb, unsigned long action, void *data)
 {
 	if (action == GENPD_NOTIFY_ON) {
 		set_gpu_protection(true);
-		/* (freezable: never while the system suspends or resumes) */
-		if (READ_ONCE(g.pending) >= 0)
-			queue_work(system_freezable_wq, &g.pending_work);
+		set_acpm_tj_power_status(TZ_GPU_ID, true);
 	} else if (action == GENPD_NOTIFY_PRE_OFF) {
+		set_acpm_tj_power_status(TZ_GPU_ID, false);
 		set_gpu_protection(false);
 	} else if (action == GENPD_NOTIFY_OFF && g.qos_added) {
 		/* A powered-off GPU needs no bus floors (kbase resets them too). */
@@ -147,13 +163,34 @@ static int top_domain_notify(struct notifier_block *nb, unsigned long action, vo
 
 static const char *const pd_names[] = { "top", "cores" };
 
-/*
- * The GPU's clocks may be changed now: no system suspend under way, and the top domain on
- * as the PMU reports it. Caller holds g.lock and a runtime PM reference on the domain.
- */
-static bool may_change_clocks(void)
+/* The cores domain (the shader clocks) powered up: a level asked for meanwhile is applied. */
+static int cores_domain_notify(struct notifier_block *nb, unsigned long action, void *data)
 {
-	return !g.sleeping && (!g.top_pd_cal || cal_pd_status(g.top_pd_cal) > 0);
+	/* (freezable: never while the system suspends or resumes) */
+	if (action == GENPD_NOTIFY_ON && READ_ONCE(g.pending) >= 0)
+		queue_work(system_freezable_wq, &g.pending_work);
+	return NOTIFY_OK;
+}
+
+/*
+ * Runs fn (a rate change) if the GPU's clocks may be changed now: no system suspend under
+ * way, the cores domain held on (runtime PM) and, under its exynos-pd lock (no power
+ * change meanwhile), on as the PMU reports it. Caller holds g.lock. Returns whether it ran.
+ */
+static bool with_clocks_powered(void (*fn)(void *), void *arg)
+{
+	bool ran = false;
+
+	if (g.sleeping || !g.cores_xpd || pm_runtime_get_if_active(g.pd[1], true) <= 0)
+		return false;
+	mutex_lock(&g.cores_xpd->access_lock);
+	if (cal_pd_status(g.cores_xpd->cal_pdid) > 0) {
+		fn(arg);
+		ran = true;
+	}
+	mutex_unlock(&g.cores_xpd->access_lock);
+	pm_runtime_put(g.pd[1]);
+	return ran;
 }
 
 /*
@@ -196,6 +233,11 @@ static int level_for_rate(unsigned long rate_hz)
 	return best;
 }
 
+static void read_rate(void *arg)
+{
+	*(unsigned long *)arg = cal_dfs_get_rate(g.cal_shaders) * 1000UL;
+}
+
 static unsigned long pp_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
 {
 	unsigned long rate = 0;
@@ -205,11 +247,9 @@ static unsigned long pp_recalc_rate(struct clk_hw *hw, unsigned long parent_rate
 	level = g.pending >= 0 ? g.pending : g.cur;
 	if (level >= 0) {
 		rate = g.levels[level].shaders_khz * 1000UL;
-	} else if (g.pd[0] && pm_runtime_get_if_active(g.pd[0], true) > 0) {
-		/* Unknown level (initial state): ask, while the domain is on. */
-		if (may_change_clocks())
-			rate = cal_dfs_get_rate(g.cal_shaders) * 1000UL;
-		pm_runtime_put(g.pd[0]);
+	} else if (g.pd[1]) {
+		/* Unknown level (initial state): ask, while the clocks are powered. */
+		with_clocks_powered(read_rate, &rate);
 	}
 	mutex_unlock(&g.lock);
 	return rate;
@@ -259,19 +299,28 @@ static int apply_level(int next)
 	return 0;
 }
 
+struct apply_args {
+	int level;
+	int ret;
+};
+
+static void apply_fn(void *arg)
+{
+	struct apply_args *a = arg;
+
+	a->ret = apply_level(a->level);
+}
+
 static int pp_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long parent_rate)
 {
 	int next = level_for_rate(rate), ret = 0;
 
+	struct apply_args a = { .level = next };
+
 	mutex_lock(&g.lock);
-	if (pm_runtime_get_if_active(g.pd[0], true) > 0) {
-		if (may_change_clocks()) {
-			g.pending = -1;
-			ret = apply_level(next);
-		} else {
-			g.pending = next;
-		}
-		pm_runtime_put(g.pd[0]);
+	if (with_clocks_powered(apply_fn, &a)) {
+		g.pending = -1;
+		ret = a.ret;
 	} else {
 		g.pending = next;
 	}
@@ -281,15 +330,13 @@ static int pp_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long pare
 
 static void pending_work_fn(struct work_struct *work)
 {
+	struct apply_args a;
+
 	mutex_lock(&g.lock);
-	if (g.pending >= 0 && pm_runtime_get_if_active(g.pd[0], true) > 0) {
-		/* (else it stays pending: the next power-up, or the end of the suspend) */
-		if (may_change_clocks()) {
-			apply_level(g.pending);
-			g.pending = -1;
-		}
-		pm_runtime_put(g.pd[0]);
-	}
+	/* (else it stays pending: the cores' next power-up, or the end of the suspend) */
+	a.level = g.pending;
+	if (g.pending >= 0 && with_clocks_powered(apply_fn, &a))
+		g.pending = -1;
 	mutex_unlock(&g.lock);
 }
 
@@ -340,15 +387,28 @@ static int read_dvfs_table(struct device_node *np)
 	return ret;
 }
 
-/* The top domain's PMU id: the cal_id of the "top" power domain's node. */
-static void read_top_pd_cal(struct device_node *np)
+/*
+ * The cores domain as exynos-pd has it: the genpd the "cores" device is attached to,
+ * inside its exynos_pm_domain (its access lock and PMU id), checked against the DT's
+ * g3d_genpd_name (kbase's). (exynos_pd_lookup_name found nothing here.)
+ */
+static void find_cores_domain(struct device_node *np)
 {
-	int idx = of_property_match_string(np, "power-domain-names", "top");
-	struct device_node *pdn = idx >= 0 ? of_parse_phandle(np, "power-domains", idx) : NULL;
+	struct generic_pm_domain *gpd;
+	const char *want = NULL;
 
-	if (!pdn || of_property_read_u32(pdn, "cal_id", &g.top_pd_cal))
-		dev_warn(g.dev, "no cal_id for the top power domain: runtime PM alone says it is on\n");
-	of_node_put(pdn);
+	of_property_read_string(np, "g3d_genpd_name", &want);
+	if (IS_ERR_OR_NULL(g.pd[1]) || !g.pd[1]->pm_domain)
+		goto none;
+	gpd = container_of(g.pd[1]->pm_domain, struct generic_pm_domain, domain);
+	if (want && strcmp(gpd->name, want)) {
+		dev_warn(g.dev, "the cores domain is %s, not %s\n", gpd->name, want);
+		goto none;
+	}
+	g.cores_xpd = container_of(gpd, struct exynos_pm_domain, genpd);
+	return;
+none:
+	dev_warn(g.dev, "no cores power domain: GPU clocks stay as they are\n");
 }
 
 static void teardown(void)
@@ -363,6 +423,8 @@ static void teardown(void)
 	}
 	if (g.top_nb_added)
 		dev_pm_genpd_remove_notifier(g.pd[0]);
+	if (g.cores_nb_added)
+		dev_pm_genpd_remove_notifier(g.pd[1]);
 	if (g.pm_nb_added)
 		unregister_pm_notifier(&g.pm_nb);
 	cancel_work_sync(&g.pending_work);
@@ -424,7 +486,6 @@ static int __init panthor_pixel_init(void)
 	ret = read_dvfs_table(np);
 	if (ret)
 		goto err;
-	read_top_pd_cal(np);
 
 	for (i = 0; i < ARRAY_SIZE(pd_names); i++) {
 		g.pd[i] = dev_pm_domain_attach_by_name(g.dev, pd_names[i]);
@@ -441,6 +502,8 @@ static int __init panthor_pixel_init(void)
 		}
 	}
 
+	find_cores_domain(np);
+
 	/* Protection config on every power-up of the top domain, and now if it is on. */
 	g.top_nb.notifier_call = top_domain_notify;
 	ret = dev_pm_genpd_add_notifier(g.pd[0], &g.top_nb);
@@ -449,6 +512,13 @@ static int __init panthor_pixel_init(void)
 		goto err;
 	}
 	g.top_nb_added = true;
+	g.cores_nb.notifier_call = cores_domain_notify;
+	ret = dev_pm_genpd_add_notifier(g.pd[1], &g.cores_nb);
+	if (ret) {
+		dev_err(g.dev, "genpd notifier on the cores domain: %d\n", ret);
+		goto err;
+	}
+	g.cores_nb_added = true;
 
 	g.pm_nb.notifier_call = pm_notify;
 	ret = register_pm_notifier(&g.pm_nb);
@@ -505,15 +575,18 @@ static int __init panthor_pixel_init(void)
 	}
 	if (pm_runtime_active(g.pd[0]))
 		set_gpu_protection(true);
+	/* (and ACPM told the GPU's power as it is now: on if the domain is) */
+	set_acpm_tj_power_status(TZ_GPU_ID, pm_runtime_active(g.pd[0]));
 
 	ret = driver_set_override(g.dev, &g.pdev->driver_override, "panthor", strlen("panthor"));
 	if (ret)
 		goto err;
 
 	of_node_put(np);
-	dev_info(g.dev, "ready for panthor: %d levels %lu-%lu kHz, cal ids %#x/%#x, top pd %#x, s2mpu %s%s\n",
+	dev_info(g.dev, "ready for panthor: %d levels %lu-%lu kHz, cal ids %#x/%#x, clocks in %s, s2mpu %s%s\n",
 		 g.nlevels, g.levels[g.nlevels - 1].shaders_khz, g.levels[0].shaders_khz,
-		 g.cal_top, g.cal_shaders, g.top_pd_cal, dev_name(g.s2mpu), always_on ? ", always on" : "");
+		 g.cal_top, g.cal_shaders, g.cores_xpd ? g.cores_xpd->name : "?",
+		 dev_name(g.s2mpu), always_on ? ", always on" : "");
 	return 0;
 
 err:
@@ -531,4 +604,4 @@ module_init(panthor_pixel_init);
 module_exit(panthor_pixel_exit);
 MODULE_DESCRIPTION("Pixel (comet) platform glue for the Panthor GPU driver");
 MODULE_LICENSE("GPL");
-MODULE_SOFTDEP("pre: cmupmucal");
+MODULE_SOFTDEP("pre: cmupmucal gs_thermal");
