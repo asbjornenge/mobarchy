@@ -70,6 +70,15 @@ on property:vendor.modem.crash_detected=1
     setprop vendor.modem.crash_detected 0
     start init.shared_modem_platform
 
+# rfsd compares the modem image's version with persist.vendor.modem.baseband.version and,
+# when they differ (an empty property too), clears the modem's NV data as after a modem
+# update: a fresh nv_normal, nv_protected from efs_backup, and the modem learns the network
+# again from nothing. On Android the telephony framework keeps the property; the container
+# has none, so it is written here once rfsd has checked. A real modem update still clears
+# the NV; a crash that lost the property (2026-10-29: cleared on every boot after) no longer.
+on property:vendor.ril.cbd.rfs_check_done=1
+    setprop persist.vendor.modem.baseband.version ${ro.build.expect.baseband}
+
 # The radio HAL (AIDL android.hardware.radio.*, on /dev/binder), once the modem is up.
 on property:vendor.cbd.boot_done=1
     start ril-daemon

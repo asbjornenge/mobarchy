@@ -329,15 +329,15 @@ void Telephony::refreshSim()
             emit changed();
             if (!m_simPresent) {
                 lookForSim();
-                // Just after boot the modem has not read the card yet, and oFono does not
-                // always say when it has (no PropertyChanged for Present): ask again for a
-                // minute, or the SIM stays "No SIM" and its PIN is never asked for.
+                // oFono does not always say when the modem has read a card (no PropertyChanged
+                // for Present): just after boot, nor when one is put in later: ask again while
+                // there is none, every 5 s for the first minute and every 15 s after, or the
+                // SIM stays "No SIM" and its PIN is never asked for.
                 const QString modem = m_modem;
-                if (m_simChecks++ < 12)
-                    QTimer::singleShot(5000, this, [this, modem] {
-                        if (m_modem == modem && !m_simPresent && m_interfaces.contains(SimIface))
-                            refreshSim();
-                    });
+                QTimer::singleShot(m_simChecks++ < 12 ? 5000 : 15000, this, [this, modem] {
+                    if (m_modem == modem && !m_simPresent && m_interfaces.contains(SimIface))
+                        refreshSim();
+                });
             }
         }
         w->deleteLater();
