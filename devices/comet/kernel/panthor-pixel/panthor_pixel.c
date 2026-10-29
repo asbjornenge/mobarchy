@@ -16,6 +16,10 @@
  *   does DMA.
  * - DVFS only while the GPU is powered: ACPM times out (and the SoC panics) when asked to
  *   change a powered-off GPU's clocks; requests are deferred to the next power-up.
+ *   "Powered" is what the PMU says (cal_pd_status), not only runtime PM, and no request
+ *   goes to ACPM from the start of a system suspend until the system is back: after a
+ *   deep sleep a deferred request found the domain off, with runtime PM still counting it
+ *   on, and ACPM's silence took the phone down (2026-10-29).
  * - Bus protection: after every power-up of the top domain, a secure-monitor call sets
  *   the SoC's protection config for the GPU master (as kbase does); without it the
  *   GPU's memory accesses fail with bus errors.
@@ -36,12 +40,14 @@
 #include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
+#include <linux/suspend.h>
 #include <linux/workqueue.h>
 #include <soc/google/exynos_pm_qos.h>
 
 /* Google cal-if (cmupmucal.ko); rates in kHz. */
 extern int cal_dfs_set_rate(unsigned int id, unsigned long rate);
 extern unsigned long cal_dfs_get_rate(unsigned int id);
+extern int cal_pd_status(unsigned int id);
 
 #define GPU_COMPATIBLE	"arm,malit6xx"
 
@@ -88,7 +94,11 @@ static struct {
 	 * runtime PM reference on the domain; while it is off, a requested level is only
 	 * recorded, and applied by pending_work after the next power-up (as kbase does).
 	 */
-	struct mutex lock;		/* cur, pending, ACPM calls */
+	struct mutex lock;		/* cur, pending, sleeping, ACPM calls */
+	bool sleeping;			/* a system suspend is under way: no ACPM calls */
+	u32 top_pd_cal;			/* the top domain's PMU id (DT cal_id), 0 if unknown */
+	struct notifier_block pm_nb;
+	bool pm_nb_added;
 	int pending;			/* level to apply at power-up, -1 if none */
 	struct work_struct pending_work;
 	/* Bus floors, as kbase sets them per level: the GPU at high clocks needs them. */
@@ -122,8 +132,9 @@ static int top_domain_notify(struct notifier_block *nb, unsigned long action, vo
 {
 	if (action == GENPD_NOTIFY_ON) {
 		set_gpu_protection(true);
+		/* (freezable: never while the system suspends or resumes) */
 		if (READ_ONCE(g.pending) >= 0)
-			schedule_work(&g.pending_work);
+			queue_work(system_freezable_wq, &g.pending_work);
 	} else if (action == GENPD_NOTIFY_PRE_OFF) {
 		set_gpu_protection(false);
 	} else if (action == GENPD_NOTIFY_OFF && g.qos_added) {
@@ -135,6 +146,43 @@ static int top_domain_notify(struct notifier_block *nb, unsigned long action, vo
 }
 
 static const char *const pd_names[] = { "top", "cores" };
+
+/*
+ * The GPU's clocks may be changed now: no system suspend under way, and the top domain on
+ * as the PMU reports it. Caller holds g.lock and a runtime PM reference on the domain.
+ */
+static bool may_change_clocks(void)
+{
+	return !g.sleeping && (!g.top_pd_cal || cal_pd_status(g.top_pd_cal) > 0);
+}
+
+/*
+ * As kbase stops its DVFS before a system suspend (gpu_dvfs_disable_updates): from the
+ * start of a suspend until the system is back, levels are only recorded; then the one
+ * pending is applied (if the GPU is on, else at its next power-up).
+ */
+static int pm_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	switch (action) {
+	case PM_SUSPEND_PREPARE:
+	case PM_HIBERNATION_PREPARE:
+		mutex_lock(&g.lock);
+		g.sleeping = true;
+		mutex_unlock(&g.lock);
+		flush_work(&g.pending_work);
+		break;
+	case PM_POST_SUSPEND:
+	case PM_POST_HIBERNATION:
+	case PM_POST_RESTORE:
+		mutex_lock(&g.lock);
+		g.sleeping = false;
+		mutex_unlock(&g.lock);
+		if (READ_ONCE(g.pending) >= 0)
+			queue_work(system_freezable_wq, &g.pending_work);
+		break;
+	}
+	return NOTIFY_OK;
+}
 
 /* --- clock: cal-if behind the common clock framework ---------------------------------- */
 
@@ -159,7 +207,8 @@ static unsigned long pp_recalc_rate(struct clk_hw *hw, unsigned long parent_rate
 		rate = g.levels[level].shaders_khz * 1000UL;
 	} else if (g.pd[0] && pm_runtime_get_if_active(g.pd[0], true) > 0) {
 		/* Unknown level (initial state): ask, while the domain is on. */
-		rate = cal_dfs_get_rate(g.cal_shaders) * 1000UL;
+		if (may_change_clocks())
+			rate = cal_dfs_get_rate(g.cal_shaders) * 1000UL;
 		pm_runtime_put(g.pd[0]);
 	}
 	mutex_unlock(&g.lock);
@@ -216,8 +265,12 @@ static int pp_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long pare
 
 	mutex_lock(&g.lock);
 	if (pm_runtime_get_if_active(g.pd[0], true) > 0) {
-		g.pending = -1;
-		ret = apply_level(next);
+		if (may_change_clocks()) {
+			g.pending = -1;
+			ret = apply_level(next);
+		} else {
+			g.pending = next;
+		}
 		pm_runtime_put(g.pd[0]);
 	} else {
 		g.pending = next;
@@ -230,8 +283,11 @@ static void pending_work_fn(struct work_struct *work)
 {
 	mutex_lock(&g.lock);
 	if (g.pending >= 0 && pm_runtime_get_if_active(g.pd[0], true) > 0) {
-		apply_level(g.pending);
-		g.pending = -1;
+		/* (else it stays pending: the next power-up, or the end of the suspend) */
+		if (may_change_clocks()) {
+			apply_level(g.pending);
+			g.pending = -1;
+		}
 		pm_runtime_put(g.pd[0]);
 	}
 	mutex_unlock(&g.lock);
@@ -284,6 +340,17 @@ static int read_dvfs_table(struct device_node *np)
 	return ret;
 }
 
+/* The top domain's PMU id: the cal_id of the "top" power domain's node. */
+static void read_top_pd_cal(struct device_node *np)
+{
+	int idx = of_property_match_string(np, "power-domain-names", "top");
+	struct device_node *pdn = idx >= 0 ? of_parse_phandle(np, "power-domains", idx) : NULL;
+
+	if (!pdn || of_property_read_u32(pdn, "cal_id", &g.top_pd_cal))
+		dev_warn(g.dev, "no cal_id for the top power domain: runtime PM alone says it is on\n");
+	of_node_put(pdn);
+}
+
 static void teardown(void)
 {
 	int i;
@@ -296,6 +363,8 @@ static void teardown(void)
 	}
 	if (g.top_nb_added)
 		dev_pm_genpd_remove_notifier(g.pd[0]);
+	if (g.pm_nb_added)
+		unregister_pm_notifier(&g.pm_nb);
 	cancel_work_sync(&g.pending_work);
 	if (g.dev && g.pdev->driver_override)
 		driver_set_override(g.dev, &g.pdev->driver_override, "", 0);
@@ -355,6 +424,7 @@ static int __init panthor_pixel_init(void)
 	ret = read_dvfs_table(np);
 	if (ret)
 		goto err;
+	read_top_pd_cal(np);
 
 	for (i = 0; i < ARRAY_SIZE(pd_names); i++) {
 		g.pd[i] = dev_pm_domain_attach_by_name(g.dev, pd_names[i]);
@@ -379,6 +449,12 @@ static int __init panthor_pixel_init(void)
 		goto err;
 	}
 	g.top_nb_added = true;
+
+	g.pm_nb.notifier_call = pm_notify;
+	ret = register_pm_notifier(&g.pm_nb);
+	if (ret)
+		goto err;
+	g.pm_nb_added = true;
 
 	s2np = of_parse_phandle(np, "s2mpus", 0);
 	s2pdev = s2np ? of_find_device_by_node(s2np) : NULL;
@@ -435,9 +511,9 @@ static int __init panthor_pixel_init(void)
 		goto err;
 
 	of_node_put(np);
-	dev_info(g.dev, "ready for panthor: %d levels %lu-%lu kHz, cal ids %#x/%#x, s2mpu %s%s\n",
+	dev_info(g.dev, "ready for panthor: %d levels %lu-%lu kHz, cal ids %#x/%#x, top pd %#x, s2mpu %s%s\n",
 		 g.nlevels, g.levels[g.nlevels - 1].shaders_khz, g.levels[0].shaders_khz,
-		 g.cal_top, g.cal_shaders, dev_name(g.s2mpu), always_on ? ", always on" : "");
+		 g.cal_top, g.cal_shaders, g.top_pd_cal, dev_name(g.s2mpu), always_on ? ", always on" : "");
 	return 0;
 
 err:
