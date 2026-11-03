@@ -76,9 +76,13 @@ def write_rules(folded: bool, turns: int) -> None:
                 f"turned {turns}\n"
                 f"monitor = {on[0]}, {on[1]}, {on[4]}, {on[2]}, transform, {(on[3] + turns) % 4}\n"
                 f"monitor = {off[0]}, disable\n")
+        # The touchscreen of the panel that is off, off too: its driver doesn't always
+        # suspend with the panel, and Hyprland sends a touch mapped to a disabled output
+        # to the one in use (a hand on the back moved things on the front, 2026-11-03).
         for touch, panel, used in ((INNER_TOUCH, INNER, not folded), (OUTER_TOUCH, OUTER, folded)):
             f.write(f"device {{\n    name = {touch}\n    output = {panel[0]}\n"
-                    f"    transform = {turns if used else 0}\n}}\n")
+                    f"    transform = {turns if used else 0}\n"
+                    f"    enabled = {'true' if used else 'false'}\n}}\n")
     with open(ROTATION, "w") as f:
         f.write(f"{turns}\n")
     hyprctl("reload")
