@@ -1,8 +1,9 @@
 import QtQuick
 import Mobarchy.Shell
 
-// The next alarm, or a running timer counting down (a timer goes first: it is sooner). Only
-// when there is one; tapping it opens the Clock.
+// The next alarm, or a running timer counting down (a timer goes first: it is sooner); with
+// neither it stays and says so (the board's layout doesn't move with the alarms). Tapping it
+// opens the Clock.
 BoardCard {
     id: card
 
@@ -13,7 +14,6 @@ BoardCard {
     readonly property bool hasAlarm: !isNaN(alarms.nextAlarm.getTime())
     property real now: Date.now()
 
-    wanted: timer !== null || hasAlarm
     title: timer ? (timer.label || qsTr("Timer")) : qsTr("Alarm")
     icon: timer ? "󰔛" : "󰀠"
     onTapped: openApp("org.mobarchy.Clock")
@@ -44,14 +44,14 @@ BoardCard {
     Text {
         anchors { left: parent.left; top: parent.top; topMargin: -2 }
         text: card.timer ? card.remaining(card.timer.ends)
-                         : card.hasAlarm ? card.alarms.nextAlarm.toLocaleTimeString(Qt.locale(), "HH:mm") : ""
+                         : card.hasAlarm ? card.alarms.nextAlarm.toLocaleTimeString(Qt.locale(), "HH:mm") : "—"
         color: Theme.fg
         font { family: Theme.font; pixelSize: 40; weight: Font.Light }
     }
     Text {
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         elide: Text.ElideRight
-        text: card.timer ? qsTr("left") : card.hasAlarm ? card.day(card.alarms.nextAlarm) : ""
+        text: card.timer ? qsTr("left") : card.hasAlarm ? card.day(card.alarms.nextAlarm) : qsTr("No alarm")
         color: Theme.muted
         font { family: Theme.font; pixelSize: 13 }
     }

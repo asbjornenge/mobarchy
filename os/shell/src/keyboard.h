@@ -18,6 +18,7 @@
 #include "qwayland-input-method-unstable-v2.h"
 #include "qwayland-virtual-keyboard-unstable-v1.h"
 
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QHash>
 #include <QTimer>
@@ -147,6 +148,14 @@ private:
     InputMethodManager *m_imManager;
     VirtualKeyboardManager *m_vkManager;
     QTimer m_hideLater;     // (a field let go of: down after a moment, not at once)
+    // A hardware keyboard connected (Bluetooth, USB): a field no longer brings this one up,
+    // though it can be asked for by hand
+    void scanHardwareKeyboards();
+    bool wantedVisible() const;
+    QFileSystemWatcher m_inputDevices;
+    QTimer m_inputSettle;   // (a device's sysfs is complete a moment after its node appears)
+    bool m_hardwareKeyboard = false;
+    bool m_shownByHand = false;    // the owner showed it with a hardware keyboard, on a field
     InputMethod *m_im = nullptr;
     KeyboardGrab *m_grab = nullptr;
     QtWayland::zwp_virtual_keyboard_v1 *m_vk = nullptr;

@@ -1,10 +1,14 @@
 // Battery and wifi state for the status bar, read from sysfs and procfs (generic Linux
 // interfaces, no device-specific paths). Drivers that leave the signal level out of
 // /proc/net/wireless (bcmdhd) get it from `iw station dump`, which asks nl80211.
+// Charging is a charger plugged in (a USB, mains or wireless supply online), as a phone
+// shows it, or the battery saying so; the kernel's power_supply events (uevents) are
+// followed, so a charger put in shows at once and not at the next poll.
 #pragma once
 
 #include <QObject>
 #include <QProcess>
+#include <QSocketNotifier>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
@@ -24,6 +28,7 @@ class SystemStatus : public QObject
 
 public:
     explicit SystemStatus(QObject *parent = nullptr);
+    ~SystemStatus() override;
 
     int battery() const { return m_battery; }
     bool charging() const { return m_charging; }
@@ -43,7 +48,13 @@ private:
     void setWifiStrength(int strength);
     static int strengthFromDbm(double dbm);
 
+    void readUevents();
+
     QTimer m_poll;
+    QTimer m_settle;               // power_supply events come in bursts: one refresh
+    int m_uevents = -1;            // NETLINK_KOBJECT_UEVENT socket
+    QSocketNotifier *m_ueventNotifier = nullptr;
+    QStringList m_chargerDirs;     // USB, mains and wireless supplies
     bool m_active = true;
     QProcess *m_iw = nullptr;      // station dump: signal
     QProcess *m_iwLink = nullptr;  // link: SSID

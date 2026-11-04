@@ -1,6 +1,7 @@
 #include "keyboard.h"
 
 #include <QDateTime>
+#include <QDir>
 #include <QDBusConnection>
 #include <QFile>
 #include <QJsonArray>
@@ -78,8 +79,10 @@ void InputMethod::zwp_input_method_v2_done()
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (deactivated)
         m_keyboard->m_deactivatedAt = nowMs;
-    if (activated && nowMs - m_keyboard->m_deactivatedAt > 1000)
+    if (activated && nowMs - m_keyboard->m_deactivatedAt > 1000) {
         m_keyboard->m_hiddenByHand = false;
+        m_keyboard->m_shownByHand = false;
+    }
     m_keyboard->onDone();
 }
 
@@ -105,12 +108,19 @@ Keyboard::Keyboard(QObject *parent)
     m_hideLater.setSingleShot(true);
     m_hideLater.setInterval(200);
     connect(&m_hideLater, &QTimer::timeout, this, [this] {
-        const bool visible = m_active ? !m_hiddenByHand : m_manual;
+        const bool visible = wantedVisible();
         if (visible != m_visible) {
             m_visible = visible;
             emit visibleChanged();
         }
     });
+    // Hardware keyboards coming and going
+    m_inputSettle.setSingleShot(true);
+    m_inputSettle.setInterval(500);
+    connect(&m_inputSettle, &QTimer::timeout, this, &Keyboard::scanHardwareKeyboards);
+    connect(&m_inputDevices, &QFileSystemWatcher::directoryChanged, &m_inputSettle, qOverload<>(&QTimer::start));
+    m_inputDevices.addPath(QStringLiteral("/dev/input"));
+    scanHardwareKeyboards();
     // emojiSearch, for Hyprland's ⌘+Space (on the shell's name, org.mobarchy.Shell)
     QDBusConnection::sessionBus().registerObject(QStringLiteral("/org/mobarchy/Keyboard"),
                                                  QStringLiteral("org.mobarchy.Keyboard"), this,
@@ -146,7 +156,7 @@ void Keyboard::onDone()
 {
     m_purpose = m_purposeValue < std::size(Purposes) ? QString::fromLatin1(Purposes[m_purposeValue])
                                                      : QStringLiteral("text");
-    const bool visible = m_active ? !m_hiddenByHand : m_manual;
+    const bool visible = wantedVisible();
     if (!visible && m_visible && m_activeChanged) {
         // A field let go of: down a moment later, unless one has it again by then (Chromium
         // lets go and takes it back as a page's script, or a password manager's menu, moves
@@ -197,6 +207,50 @@ void Keyboard::releaseKeys()
     emit grabbingChanged();
 }
 
+// What it should be now: with a field focused, up unless put away by hand; with a hardware
+// keyboard, down unless asked for by hand (as a phone with a keyboard connected: switching
+// to an app with a focused field brought it up for nothing). No field: by hand only.
+bool Keyboard::wantedVisible() const
+{
+    if (!m_active)
+        return m_manual;
+    return m_hardwareKeyboard ? m_shownByHand : !m_hiddenByHand;
+}
+
+// A keyboard is an input device on Bluetooth or USB with letter keys (not a headset's or a
+// mouse's buttons, the phone's own keys, nor anything virtual).
+void Keyboard::scanHardwareKeyboards()
+{
+    bool found = false;
+    const QDir inputs(QStringLiteral("/sys/class/input"));
+    for (const QString &name : inputs.entryList({QStringLiteral("event*")}, QDir::Dirs | QDir::System)) {
+        const auto read = [&](const char *file) {
+            QFile f(inputs.filePath(name) + QStringLiteral("/device/") + QLatin1String(file));
+            return f.open(QIODevice::ReadOnly) ? QString::fromLatin1(f.readAll()).trimmed() : QString();
+        };
+        const QString bus = read("id/bustype");
+        if (bus != u"0003" && bus != u"0005")
+            continue;
+        // capabilities/key: hex words, the highest first; the last holds KEY_Q, KEY_A, KEY_Z
+        const quint64 keys = read("capabilities/key").section(u' ', -1).toULongLong(nullptr, 16);
+        const quint64 letters = (1ULL << 16) | (1ULL << 30) | (1ULL << 44);
+        if ((keys & letters) == letters) {
+            found = true;
+            break;
+        }
+    }
+    if (found == m_hardwareKeyboard)
+        return;
+    m_hardwareKeyboard = found;
+    qCInfo(lcKeyboard) << "hardware keyboard" << found;
+    const bool visible = wantedVisible();
+    if (visible != m_visible) {
+        m_hideLater.stop();
+        m_visible = visible;
+        emit visibleChanged();
+    }
+}
+
 void Keyboard::setVisible(bool visible)
 {
     m_hideLater.stop();
@@ -206,6 +260,7 @@ void Keyboard::setVisible(bool visible)
     // Hidden while a field has focus: stays hidden until the next field. Shown without a
     // field: by hand (typing goes in as key presses).
     m_hiddenByHand = !visible && m_active;
+    m_shownByHand = visible && m_active;
     m_manual = visible && !m_active;
     emit visibleChanged();
 }

@@ -4,6 +4,10 @@
 #include <QFile>
 #include <QRegularExpression>
 
+#include <linux/netlink.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 namespace {
 
 QString readLine(const QString &path)
@@ -19,10 +23,14 @@ SystemStatus::SystemStatus(QObject *parent)
 {
     const QDir supplies(QStringLiteral("/sys/class/power_supply"));
     for (const QString &name : supplies.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-        if (readLine(supplies.filePath(name + QStringLiteral("/type"))) == u"Battery") {
+        const QString type = readLine(supplies.filePath(name + QStringLiteral("/type")));
+        if (type == u"Battery" && m_batteryDir.isEmpty())
             m_batteryDir = supplies.filePath(name);
-            break;
-        }
+        // (not a USB-C port controller's own supply for its partner, tcpm-source-psy-*:
+        // online with any partner, a keyboard too)
+        else if ((type == u"USB" || type == u"Mains" || type == u"Wireless")
+                 && !name.startsWith(u"tcpm-source"))
+            m_chargerDirs << supplies.filePath(name);
     }
     const QDir nets(QStringLiteral("/sys/class/net"));
     for (const QString &name : nets.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
@@ -56,7 +64,49 @@ SystemStatus::SystemStatus(QObject *parent)
     m_poll.setInterval(10000);
     connect(&m_poll, &QTimer::timeout, this, &SystemStatus::refresh);
     m_poll.start();
+
+    // The kernel's device events: a charger plugged in or out (power_supply). Followed
+    // while active only, as the poll (a read of the battery while asleep woke the phone);
+    // the screen coming on refreshes anyway.
+    m_settle.setSingleShot(true);
+    m_settle.setInterval(300);
+    connect(&m_settle, &QTimer::timeout, this, [this] { if (m_active) refresh(); });
+    m_uevents = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+    sockaddr_nl addr = {};
+    addr.nl_family = AF_NETLINK;
+    addr.nl_groups = 1;     // the kernel's own events
+    if (m_uevents >= 0 && bind(m_uevents, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0) {
+        m_ueventNotifier = new QSocketNotifier(m_uevents, QSocketNotifier::Read, this);
+        connect(m_ueventNotifier, &QSocketNotifier::activated, this, &SystemStatus::readUevents);
+    } else if (m_uevents >= 0) {
+        close(m_uevents);
+        m_uevents = -1;
+    }
     refresh();
+}
+
+SystemStatus::~SystemStatus()
+{
+    if (m_uevents >= 0)
+        close(m_uevents);
+}
+
+void SystemStatus::readUevents()
+{
+    char buf[8192];
+    bool power = false;
+    for (;;) {
+        const ssize_t n = recv(m_uevents, buf, sizeof(buf) - 1, 0);
+        if (n <= 0)
+            break;
+        buf[n] = 0;
+        // "change@/devices/.../power_supply/usb\0ACTION=change\0...SUBSYSTEM=power_supply\0"
+        for (ssize_t i = 0; i < n; i += qstrlen(buf + i) + 1)
+            if (qstrcmp(buf + i, "SUBSYSTEM=power_supply") == 0)
+                power = true;
+    }
+    if (power)
+        m_settle.start();
 }
 
 void SystemStatus::setActive(bool active)
@@ -85,6 +135,11 @@ void SystemStatus::refresh()
         const QString status = readLine(m_batteryDir + QStringLiteral("/status"));
         charging = status == u"Charging" || status == u"Full";
     }
+    // (a charger plugged in counts at once: the battery says "Charging" only once the
+    // charger has agreed on a power level with it, which with USB PD takes a while)
+    for (const QString &dir : std::as_const(m_chargerDirs))
+        if (readLine(dir + QStringLiteral("/online")) == u"1")
+            charging = true;
 
     bool connected = false;
     int strength = 0;
