@@ -415,6 +415,12 @@ Window {
     }
     TextEdit { id: clip; visible: false }
 
+    // A hardware keyboard: ⌘+T (and Ctrl+T) a new tab, as on a Mac
+    Shortcut {
+        sequences: ["Meta+T", "Ctrl+T"]
+        onActivated: { tabsView.visible = false; win.newTab(""); address.open() }
+    }
+
     LoginSheet {
         id: loginSheet
         anchors.fill: parent
