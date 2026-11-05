@@ -1,3 +1,4 @@
+import subprocess
 import http.server
 import json
 import threading
@@ -349,3 +350,16 @@ def test_no_sync_while_the_keyring_is_locked(server):
     server.reports = 0
     out = accounts.sync()
     assert out["locked"] and out["accounts"][0]["error"] == "" and server.reports == 0
+
+
+def test_keyring_locked_unless_it_says_otherwise(monkeypatch):
+    def answer(returncode, stdout):
+        monkeypatch.setattr(accounts.subprocess, "run",
+                            lambda *a, **k: subprocess.CompletedProcess(a, returncode, stdout, ""))
+    answer(0, "b false\n")
+    assert not accounts.keyring_locked()
+    answer(0, "b true\n")
+    assert accounts.keyring_locked()
+    # (no answer: the daemon gone, or no keyring yet; a lookup now would put up its dialog)
+    answer(1, "")
+    assert accounts.keyring_locked()

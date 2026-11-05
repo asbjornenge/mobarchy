@@ -112,11 +112,13 @@ def locked():
 def keyring_locked() -> bool:
     """Whether the default keyring is locked (a phone with a PIN, not unlocked since it
     started). Asking it for a secret then would put up GNOME Keyring's password dialog, so
-    nothing here does: the sync waits for the unlock (the shell starts one then)."""
+    nothing here does: the sync waits for the unlock (the shell starts one then). No answer
+    counts as locked: gnome-keyring-daemon had crashed on this very question (2026-11-05),
+    came back locked, and the lookup that followed put the dialog up."""
     r = subprocess.run(["busctl", "--user", "get-property", "org.freedesktop.secrets",
                         "/org/freedesktop/secrets/aliases/default", "org.freedesktop.Secret.Collection",
                         "Locked"], capture_output=True, text=True, timeout=30)
-    return r.returncode == 0 and r.stdout.strip() == "b true"
+    return r.returncode != 0 or r.stdout.strip() != "b false"
 
 
 def secret_store(key: str, value: str, label: str) -> None:

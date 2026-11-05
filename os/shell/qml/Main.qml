@@ -629,6 +629,12 @@ QtObject {
         polkit: shell.polkit
         haptics: shell.haptics
     }
+    // The keyring's questions are the shell's, not GNOME's dialog (ADR 0047)
+    readonly property KeyringPrompter keyringPrompter: KeyringPrompter { held: shell.lockScreen.shown }
+    readonly property KeyringSheet keyringSheet: KeyringSheet {
+        prompter: shell.keyringPrompter
+        haptics: shell.haptics
+    }
     // The screen in use (the status bar follows it) and its insets at the other edges, as
     // it is turned. The strips are arranged first (bottom layer), so the bars and windows
     // all sit inside them.

@@ -14,14 +14,15 @@ pkg_check_modules(XCRYPT REQUIRED IMPORTED_TARGET libxcrypt)
 pkg_check_modules(PULSE REQUIRED IMPORTED_TARGET libpulse)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+pkg_check_modules(CRYPTO REQUIRED IMPORTED_TARGET libcrypto)
 qt_standard_project_setup(REQUIRES 6.5)
 qt_policy(SET QTP0004 NEW)  # qmldir files for the qml/ subdirectory
 
 # Parsers with no GUI dependencies, so the tests can link them alone.
 add_library(core STATIC src/desktopentry.cpp src/desktopentry.h src/deviceinfo.cpp src/deviceinfo.h
     src/wpaparse.cpp src/wpaparse.h src/icontheme.cpp src/icontheme.h
-    src/alarmschedule.cpp src/alarmschedule.h)
-target_link_libraries(core PUBLIC Qt6::Core)
+    src/alarmschedule.cpp src/alarmschedule.h src/secretexchange.cpp src/secretexchange.h)
+target_link_libraries(core PUBLIC Qt6::Core PkgConfig::CRYPTO)
 
 qt_add_executable(mobarchy-shell src/main.cpp)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -48,6 +49,7 @@ qt_add_qml_module(mobarchy-shell
         src/maildata.cpp src/maildata.h
         src/locationagent.cpp src/locationagent.h
         src/homeconfig.cpp src/homeconfig.h
+        src/keyringprompter.cpp src/keyringprompter.h
         src/widgetcontents.cpp src/widgetcontents.h
         src/orientation.cpp src/orientation.h
         src/hinge.cpp src/hinge.h
@@ -138,6 +140,7 @@ qt_add_qml_module(mobarchy-shell
         qml/EventSheet.qml
         qml/FriggCard.qml
         qml/BoardCard.qml
+        qml/KeyringSheet.qml
         qml/WidgetCard.qml
         qml/ForecastView.qml
         qml/WeatherCard.qml
@@ -196,6 +199,9 @@ enable_testing()
 qt_add_executable(tst_desktopentry tests/tst_desktopentry.cpp)
 target_link_libraries(tst_desktopentry PRIVATE core Qt6::Test)
 add_test(NAME desktopentry COMMAND tst_desktopentry)
+qt_add_executable(tst_secretexchange tests/tst_secretexchange.cpp)
+target_link_libraries(tst_secretexchange PRIVATE core Qt6::Test)
+add_test(NAME secretexchange COMMAND tst_secretexchange)
 qt_add_executable(tst_deviceinfo tests/tst_deviceinfo.cpp)
 target_link_libraries(tst_deviceinfo PRIVATE core Qt6::Test)
 add_test(NAME deviceinfo COMMAND tst_deviceinfo)
