@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Turn on the Jolla's Wi-Fi, as Android's wlan_assistant and Wi-Fi HAL do: the driver registers
+itself once it has its calibration from nvdata ("WR-BUF:NVRAM" and the file, written to
+/dev/wmtWifi), then "1" turns it on and wlan0 appears. nvdata is only read, and only mounted
+for the moment it takes.
+"""
+import os
+import subprocess
+import time
+
+NVDATA = "/dev/disk/by-partlabel/nvdata"
+MOUNT = "/run/mobarchy/nvdata"
+DEVICE = "/dev/wmtWifi"
+
+
+def write(data: bytes) -> None:
+    fd = os.open(DEVICE, os.O_RDWR)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+os.makedirs(MOUNT, exist_ok=True)
+subprocess.run(["mount", "-o", "ro,noload,nosuid,nodev,noexec", NVDATA, MOUNT], check=True)
+try:
+    nvram = open(f"{MOUNT}/APCFG/APRDEB/WIFI", "rb").read()
+finally:
+    subprocess.run(["umount", MOUNT], check=True)
+write(b"WR-BUF:NVRAM" + nvram)
+
+# (it does its calibration first, and says no until that is done)
+for attempt in range(20):
+    try:
+        write(b"1")
+        break
+    except OSError:
+        time.sleep(1)
+else:
+    raise SystemExit("the driver doesn't turn on")
+for _ in range(50):
+    if os.path.exists("/sys/class/net/wlan0"):
+        print("wlan0 is up")
+        raise SystemExit(0)
+    time.sleep(0.2)
+raise SystemExit("no wlan0")

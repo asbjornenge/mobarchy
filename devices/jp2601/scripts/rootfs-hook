@@ -31,3 +31,4 @@ if [ -f /extra/vendor/panthor.ko ]; then
     install -Dm644 /extra/vendor/mali_csffw.bin /usr/lib/firmware/arm/mali/arch10.8/mali_csffw.bin
     systemctl enable mobarchy-gpu >/dev/null 2>&1
 fi
+systemctl enable mobarchy-wifi-up >/dev/null 2>&1

@@ -1,0 +1,17 @@
+[Unit]
+Description=The Jolla's Wi-Fi on (its calibration to the driver)
+# Late, as Android does it at the end of its boot: done while the modules are still loading, the
+# phone restarted, several times over (2026-11-07).
+After=multi-user.target mobarchy-session.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/sleep 5
+ExecStart=/usr/lib/mobarchy/wifi-up
+# Started from here, not ordered after this: wpa_supplicant comes before network.target, and
+# with sshd after that, an order would go in a circle and systemd drops a service to break it.
+ExecStartPost=/usr/bin/systemctl start --no-block wpa_supplicant@wlan0.service
+
+[Install]
+WantedBy=graphical.target
