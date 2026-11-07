@@ -33,3 +33,5 @@ if [ -f /extra/vendor/panthor.ko ]; then
     systemctl enable mobarchy-gpu >/dev/null 2>&1
 fi
 systemctl enable mobarchy-wifi-up >/dev/null 2>&1
+# Jolla's kernel has no Landlock, which pacman's download sandbox needs.
+grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf

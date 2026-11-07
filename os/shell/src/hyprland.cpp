@@ -62,7 +62,16 @@ QByteArray Hyprland::request(const QByteArray &command)
 
 QString Hyprland::dispatch(const QString &args)
 {
-    return QString::fromUtf8(request("dispatch " + args.toUtf8())).trimmed();
+    const QString answer = QString::fromUtf8(request("dispatch " + args.toUtf8())).trimmed();
+    if (!answer.contains(QLatin1String("hl.dispatch")))
+        return answer;
+    // Hyprland 0.57 reads Lua here. The shell uses one dispatcher: "fullscreenstate <internal> <client>".
+    const QStringList parts = args.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (parts.size() != 3 || parts.at(0) != QLatin1String("fullscreenstate"))
+        return answer;
+    const QString lua = QStringLiteral("hl.dispatch(hl.dsp.window.fullscreen_state({internal=%1,client=%2}))")
+                            .arg(parts.at(1), parts.at(2));
+    return QString::fromUtf8(request("eval " + lua.toUtf8())).trimmed();
 }
 
 QVariant Hyprland::query(const QString &what)

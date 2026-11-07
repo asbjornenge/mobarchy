@@ -21,6 +21,21 @@ def hyprctl(*args: str, json_out: bool = False) -> object:
     return out
 
 
+def dispatch(classic: tuple[str, ...], lua: str) -> None:
+    """A dispatcher, in either language: Hyprland 0.57 reads Lua where it read "dispatch name
+    args", and says so when given the old form."""
+    try:
+        hyprctl("dispatch", *classic)
+    except CompositorError as e:
+        if "hl.dispatch" not in str(e):
+            raise
+        hyprctl("eval", f"hl.dispatch({lua})")
+
+
+def lua_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
 class Hyprland(Compositor):
     name = "hyprland"
 
@@ -48,10 +63,12 @@ class Hyprland(Compositor):
         ]
 
     def focus(self, window_id: str) -> None:
-        hyprctl("dispatch", "focuswindow", f"address:{window_id}")
+        window = lua_string(f"address:{window_id}")
+        dispatch(("focuswindow", f"address:{window_id}"), f"hl.dsp.focus({{window={window}}})")
 
     def close(self, window_id: str) -> None:
-        hyprctl("dispatch", "closewindow", f"address:{window_id}")
+        window = lua_string(f"address:{window_id}")
+        dispatch(("closewindow", f"address:{window_id}"), f"hl.dsp.window.close({{window={window}}})")
 
     def launch(self, command: str) -> None:
-        hyprctl("dispatch", "exec", command)
+        dispatch(("exec", command), f"hl.dsp.exec_cmd({lua_string(command)})")
