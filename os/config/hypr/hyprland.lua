@@ -96,9 +96,10 @@ hl.bind("SUPER + space", bus("Keyboard", "Keyboard", "emojiSearch"))
 
 -- Hand the session environment to the systemd user manager, then (re)start the Mobarchy
 -- services. restart, not start: the user manager outlives a compositor restart, and a
--- service still running from the previous session would talk to a dead instance.
+-- service still running from the previous session would talk to a dead instance. One at a time:
+-- a service that can't start (a device still being brought up) doesn't take the shell with it.
 hl.on("hyprland.start", function()
-    hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP && systemctl --user restart mobarchy-keyring mobarchy-mcp mobarchy-shell")
+    hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP; for s in mobarchy-keyring mobarchy-mcp mobarchy-shell; do systemctl --user restart $s; done")
 end)
 
 -- The owner's own settings: last, so they win. The image starts without the file.
