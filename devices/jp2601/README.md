@@ -26,3 +26,17 @@ way; `fastboot getvar unlocked` tells. **It empties `userdata`, which is where S
   - Fastboot Mode from this menu doesn't enumerate on USB (`error -71`); use the shell's way.
 - `fastboot reboot recovery` ended in a normal boot, not recovery.
 - Without a root, a normal boot says "Mounting root failed" and starts again, for ever.
+
+## What works (2026-11-07)
+
+| | | |
+|:-:|---|---|
+| ✅ | Boot | Jolla's kernel and init_boot, Mobarchy's root on LVM, about 35 s to ssh |
+| ✅ | USB network, ssh | `mob@172.16.42.1` |
+| ✅ | Screen, touch, power key | Hyprland 0.57 and the shell, drawn on the CPU (llvmpipe), so laggy |
+| ❌ | GPU | Only Mali's kernel driver (`mali_kbase`), which Mesa doesn't talk to |
+| ❌ | Wi-Fi | `WMT turn on WIFI fail`, also after `conninfra_loader`'s ioctls by hand |
+| ❌ | Sound, modem, cameras, fingerprint, deep sleep, tap to wake | Not looked at yet |
+
+The panel comes on dark, having lost its level, until the level is written again; the driver
+ignores the level it thinks it has. The shell does that at every screen on.

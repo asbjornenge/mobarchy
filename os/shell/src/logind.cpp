@@ -38,19 +38,35 @@ Brightness::Brightness(QObject *parent)
     m_apply.setSingleShot(true);
     m_apply.setInterval(30);
     connect(&m_apply, &QTimer::timeout, this, &Brightness::apply);
+    // Some panels come on dark, having lost their level with their power (Android sets it at
+    // every screen on), and some drivers ignore the level they think they have: a step away,
+    // and back. After a moment: the panel has to be up first.
+    m_panelOn.setSingleShot(true);
+    m_panelOn.setInterval(500);
+    connect(&m_panelOn, &QTimer::timeout, this, [this] {
+        write(-1);
+        write(0);
+    });
     refresh();
 }
 
 QList<Brightness::Backlight> Brightness::activeBacklights()
 {
     QList<Backlight> out;
-    const QDir dir(QStringLiteral("/sys/class/backlight"));
-    for (const QString &name : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+    const QDir backlights(QStringLiteral("/sys/class/backlight"));
+    for (const QString &name : backlights.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool ok;
-        const int power = readInt(dir.filePath(name + QStringLiteral("/bl_power")), &ok);
-        const int max = readInt(dir.filePath(name + QStringLiteral("/max_brightness")));
+        const int power = readInt(backlights.filePath(name + QStringLiteral("/bl_power")), &ok);
+        const int max = readInt(backlights.filePath(name + QStringLiteral("/max_brightness")));
         if (ok && power == 0 && max > 0)
-            out << Backlight{name, max};
+            out << Backlight{QStringLiteral("backlight"), name, max};
+    }
+    // Android's kernels often have the panel's as an LED (lcd-backlight), which has no bl_power.
+    const QDir leds(QStringLiteral("/sys/class/leds"));
+    for (const QString &name : leds.entryList({QStringLiteral("*backlight*")}, QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const int max = readInt(leds.filePath(name + QStringLiteral("/max_brightness")));
+        if (max > 0)
+            out << Backlight{QStringLiteral("leds"), name, max};
     }
     return out;
 }
@@ -62,13 +78,18 @@ void Brightness::refresh()
     qreal level = m_level;
     if (available) {
         const Backlight &b = active.first();
-        level = qreal(readInt(QStringLiteral("/sys/class/backlight/%1/brightness").arg(b.name))) / b.max;
+        level = qreal(readInt(QStringLiteral("/sys/class/%1/%2/brightness").arg(b.subsystem, b.name))) / b.max;
     }
     if (available != m_available || !qFuzzyCompare(level + 1, m_level + 1)) {
         m_available = available;
         m_level = level;
         emit levelChanged();
     }
+}
+
+void Brightness::panelOn()
+{
+    m_panelOn.start();
 }
 
 void Brightness::setLevel(qreal level)
@@ -122,6 +143,11 @@ QString Brightness::sessionPath()
 
 void Brightness::apply()
 {
+    write(0);
+}
+
+void Brightness::write(int offset)
+{
     const QString session = sessionPath();
     if (session.isEmpty()) {
         qWarning() << "brightness: no logind display session";
@@ -131,7 +157,7 @@ void Brightness::apply()
         QDBusMessage set = QDBusMessage::createMethodCall(Login1, session,
                                                           QStringLiteral("org.freedesktop.login1.Session"),
                                                           QStringLiteral("SetBrightness"));
-        set << QStringLiteral("backlight") << b.name << uint(qMax(1, qRound(m_level * b.max)));
+        set << b.subsystem << b.name << uint(qMax(1, qRound(m_level * b.max) + offset));
         QDBusConnection::systemBus().asyncCall(set);
     }
 }

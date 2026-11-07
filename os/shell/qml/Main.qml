@@ -211,6 +211,7 @@ QtObject {
     readonly property ScreenPower screen: ScreenPower {
         // Another panel came up (a fold): wake up, as phones do when they are opened.
         onScreensChanged: shell.wake()
+        onOnChanged: if (on) shell.brightness.panelOn()
     }
     readonly property HardwareKeys keys: HardwareKeys {
         // (an alarm ringing: the power key snoozes it, as on other phones)
