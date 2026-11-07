@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Build panthor.ko for the Jolla's kernel, out of tree (no kernel source from Jolla, so no
+# kernel build of ours: Google's kernel of the same version, config and compiler).
+#
+#   devices/jp2601/kernel/panthor-mtk/build --src <android16-6.12-2025-08_r1> --clang <clang-r536225>
+#            --modules <the phone's lib/modules/6.12.38-4k> --config <its /proc/config, unpacked>
+#            --tools <kernel-build-tools' linux-x86, for pahole> --out <dir>
+#            --boot <its boot image> --kallsyms <its /proc/kallsyms, as root>
+#
+# The symbol versions come from Jolla's kernel image (symvers.py) and its modules (what they were
+# built against), so a symbol missing there comes out as an error here, not as a crash there.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --src) src="$(realpath "$2")"; shift 2 ;;
+        --clang) clang="$(realpath "$2")"; shift 2 ;;
+        --modules) modules="$(realpath "$2")"; shift 2 ;;
+        --config) config="$(realpath "$2")"; shift 2 ;;
+        --tools) tools="$(realpath "$2")"; shift 2 ;;
+        --out) out="$(realpath -m "$2")"; shift 2 ;;
+        --boot) boot="$(realpath "$2")"; shift 2 ;;
+        --kallsyms) kallsyms="$(realpath "$2")"; shift 2 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+obj=$out/obj mod=$out/mod
+mkdir -p "$obj" "$mod"
+# (the release as Jolla's, not this tree's git description: it is in the modules' vermagic)
+mk="make -s -C $src O=$obj ARCH=arm64 LLVM=1 LLVM_IAS=1 KERNELRELEASE=6.12.38-4k"
+run() {
+    docker run --rm -u "$(id -u):$(id -g)" -v "$src:$src" -v "$obj:$obj" -v "$mod:$mod" -v "$clang:$clang" -v "$tools:$tools" -v "$here:$here" -v "$(dirname "$boot"):$(dirname "$boot")" \
+        mobarchy-kernel-build bash -euo pipefail -c "export PATH=$clang/bin:$tools/bin:\$PATH LD_LIBRARY_PATH=$tools/lib64:$clang/lib:$clang/lib64; $1"
+}
+
+if ! cmp -s "$config" "$obj/.config.device" 2>/dev/null; then
+    cp "$config" "$obj/.config"; cp "$config" "$obj/.config.device"
+    run "$mk olddefconfig >/dev/null"
+    probe='^CONFIG_(CC_CAN_LINK|CC_CAN_LINK_STATIC|UAPI_HEADER_TEST|PAHOLE_VERSION|CC_VERSION_TEXT|CLANG_VERSION|LD_VERSION|AS_VERSION|RUSTC_|CC_HAS|CC_IS|LLD_VERSION|TOOLS_SUPPORT|AS_HAS|LD_CAN|BINDGEN)'
+    # Jolla's config has MediaTek's options, which this tree doesn't know: those fall away. Any
+    # other difference, an option this tree knows but set otherwise, could change a struct.
+    diff <(grep '^CONFIG_' "$config" | grep -Ev "$probe" | sort) <(grep '^CONFIG_' "$obj/.config" | grep -Ev "$probe" | sort) > "$obj/config.diff" || true
+    grep -hE '^\s*(menu)?config ' $(find "$src" -name 'Kconfig*' -not -path '*/.git/*') | awk '{print "CONFIG_" $2}' | sort -u > "$obj/known"
+    # Rust (no rustc in the build image; CFI_ICALL_NORMALIZE_INTEGERS stays, checked by this
+    # diff), and drivers and helpers Panthor doesn't touch: none has a say in a struct it uses.
+    harmless='^CONFIG_(RUST|RUST_IS_AVAILABLE|RUST_OVERFLOW_CHECKS|HAVE_RUST|HAVE_CFI_ICALL_NORMALIZE_INTEGERS_RUSTC|ANDROID_BINDER_IPC_RUST|ASHMEM_RUST|ASHMEM_C|DRM_DISPLAY_DP_HELPER|DRM_DISPLAY_HELPER|DRM_GEM_DMA_HELPER|MTK_SOCINFO|MTK_TIMER|PAHOLE_HAS_LANG_EXCLUDE)$'
+    changed=$(grep -E '^[<>]' "$obj/config.diff" | sed 's/^[<>] //; s/=.*//' | grep -xFf "$obj/known" | grep -Ev "$harmless" || true)
+    [ -z "$changed" ] || { echo "REFUSING: olddefconfig changed these options the kernel knows:" >&2; echo "$changed" >&2; rm -f "$obj/.config.device"; exit 1; }
+    echo "options only Jolla's tree has: $(grep -c '^<' "$obj/config.diff")"
+    run "$mk -j\$(nproc) modules_prepare 2>&1 | tail -20"
+fi
+# Module.symvers: the kernel's exports, and the __versions of Jolla's modules for what its modules export
+run "python3 $here/symvers.py $boot $kallsyms" > "$obj/vmlinux.symvers"
+for ko in "$modules"/*.ko; do
+    /usr/sbin/modprobe --dump-modversions "$ko" 2>/dev/null || true
+done | awk '{ printf "%s\t%s\tvmlinux\tEXPORT_SYMBOL_GPL\t\n", $1, $2 }' > "$obj/modules.symvers"
+# (the image's first: it has the namespaces)
+cat "$obj/vmlinux.symvers" "$obj/modules.symvers" | LC_ALL=C sort -s -u -t$'\t' -k2,2 > "$obj/Module.symvers"
+echo "symbols known: $(wc -l < "$obj/Module.symvers"), from the image: $(wc -l < "$obj/vmlinux.symvers")"
+
+rm -rf "$mod"/* "$mod"/.[!.]*
+d=$src/drivers/gpu/drm
+cp "$d"/panthor/*.[ch] "$mod"/
+rm -f "$mod/panthor_devfreq.c"
+cp "$d"/drm_gpuvm.c "$d"/drm_exec.c "$d"/scheduler/sched_*.c "$d"/scheduler/gpu_scheduler_trace.h "$mod"/
+cp "$here"/Kbuild "$here"/panthor_mtk.c "$mod"/
+(cd "$mod" && python3 "$here/panthor-mtk.py")
+run "$mk M=$mod -j\$(nproc) modules" 2>&1 | tail -30
+ls -la "$mod"/panthor.ko
+$clang/bin/llvm-readelf -p .modinfo "$mod"/panthor.ko | grep -E "vermagic|depends" | cut -c1-110
+want=$($clang/bin/llvm-readelf -S -W "$modules/ged.ko" | awk '/\.gnu\.linkonce\.this_module/ && !n++ {print $6}')
+got=$($clang/bin/llvm-readelf -S -W "$mod/panthor.ko" | awk '/\.gnu\.linkonce\.this_module/ && !n++ {print $6}')
+[ "$want" = "$got" ] || { echo "REFUSING: struct module $got here, $want in Jolla's" >&2; exit 1; }
+echo "built $mod/panthor.ko (struct module 0x$got, matches)"

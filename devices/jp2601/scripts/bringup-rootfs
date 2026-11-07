@@ -55,7 +55,7 @@ docker run --platform linux/arm64 --name "$name" \
     install -d /var/log/journal
 
     systemctl enable sshd systemd-networkd systemd-resolved mobarchy-usb-gadget >/dev/null 2>&1
-    systemctl set-default multi-user.target >/dev/null 2>&1
+    systemctl set-default graphical.target >/dev/null 2>&1
     systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1
     /src/devices/jp2601/scripts/rootfs-hook
     echo "rootfs ready"

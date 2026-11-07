@@ -33,8 +33,8 @@ way; `fastboot getvar unlocked` tells. **It empties `userdata`, which is where S
 |:-:|---|---|
 | ✅ | Boot | Jolla's kernel and init_boot, Mobarchy's root on LVM, about 35 s to ssh |
 | ✅ | USB network, ssh | `mob@172.16.42.1` |
-| ✅ | Screen, touch, power key | Hyprland 0.57 and the shell, drawn on the CPU (llvmpipe), so laggy |
-| ❌ | GPU | Only Mali's kernel driver (`mali_kbase`), which Mesa doesn't talk to |
+| ✅ | Screen, touch, power key | Hyprland 0.57 and the shell |
+| ✅ | GPU | Panthor and Mesa's Panfrost: `kernel/panthor-mtk`, ADR 0050; no frequency control of our own yet |
 | ❌ | Wi-Fi | `WMT turn on WIFI fail`, also after `conninfra_loader`'s ioctls by hand |
 | ❌ | Sound, modem, cameras, fingerprint, deep sleep, tap to wake | Not looked at yet |
 

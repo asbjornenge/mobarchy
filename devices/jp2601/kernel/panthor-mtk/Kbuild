@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0
+# Panthor for the Jolla (see build): the driver, and what Jolla's kernel doesn't have of what it
+# needs, DRM's GPU scheduler, GPUVM and exec helpers, in one module.
+obj-m := panthor.o
+panthor-y := panthor_mtk.o panthor_device.o panthor_drv.o panthor_fw.o panthor_gem.o \
+	panthor_gpu.o panthor_heap.o panthor_mmu.o panthor_sched.o \
+	drm_gpuvm.o drm_exec.o sched_main.o sched_entity.o sched_fence.o
+ccflags-y := -I$(src) -I$(srctree)/drivers/gpu/drm/scheduler

@@ -1,0 +1,43 @@
+#!/bin/sh
+# Bring up the Jolla's GPU on Panthor (kernel/panthor-mtk), or stay on software rendering.
+#
+# A GPU driver that takes the phone down would do so on every boot, so this is guarded: a
+# marker is written before loading and removed after. If it is still there at the next boot,
+# that attempt crashed: the GPU is skipped until the marker is removed by hand.
+set -u
+MARK=/var/lib/mobarchy/gpu-loading
+DEV=/sys/bus/platform/devices/13000000.mali
+
+log() { echo "mobarchy-gpu: $*"; }
+
+if [ -e "$MARK" ]; then
+    log "the previous GPU bring-up did not finish (crash?); staying on software rendering."
+    log "remove $MARK to try again."
+    exit 0
+fi
+
+mkdir -p "${MARK%/*}" && touch "$MARK" && sync
+# blacklisted, but if something loaded it anyway, release the GPU first.
+if [ "$(basename "$(readlink "$DEV/driver" 2>/dev/null)")" = mali ]; then
+    modprobe -r mali_kbase_mt6858_a16w
+fi
+modprobe panthor
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ "$(basename "$(readlink "$DEV/driver" 2>/dev/null)")" = panthor ] && break
+    sleep 0.5
+done
+rm -f "$MARK"; sync
+
+if [ "$(basename "$(readlink "$DEV/driver" 2>/dev/null)")" != panthor ]; then
+    log "panthor did not bind to the GPU; software rendering"
+    exit 0
+fi
+
+mkdir -p /run/mobarchy
+cat > /run/mobarchy/session.env <<EOT
+# Written by $0: the GPU is up. Render with Panthor (Mesa picks it up through kmsro); display
+# on the panel's driver (card0; Panthor's card1 has no outputs).
+unset LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER QT_QUICK_BACKEND
+AQ_DRM_DEVICES=/dev/dri/card0
+EOT
+log "GPU up (panthor), session will render on it"
