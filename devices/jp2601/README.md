@@ -36,10 +36,19 @@ way; `fastboot getvar unlocked` tells. **It empties `userdata`, which is where S
 | ✅ | Screen, touch, power key | Hyprland 0.57 and the shell |
 | ✅ | GPU | Panthor and Mesa's Panfrost: `kernel/panthor-mtk`, ADR 0050; no frequency control of our own yet |
 | ❌ | Wi-Fi | `WMT turn on WIFI fail`, also after `conninfra_loader`'s ioctls by hand |
-| ❌ | Sound, modem, cameras, fingerprint, deep sleep, tap to wake | Not looked at yet |
+| ❌ | Sound | See below |
+| ❌ | Modem, cameras, fingerprint, deep sleep, tap to wake | Not looked at yet |
+| 🟡 | Frigg | The agent runs; signing in isn't tried yet |
 
 The panel comes on dark, having lost its level, until the level is written again; the driver
 ignores the level it thinks it has. The shell does that at every screen on.
+
+## Sound
+
+Not working. WirePlumber is masked on the phone for now (`systemctl --user mask wireplumber`):
+restarted, its probe of the card's 48 PCM devices ended in a kernel panic (2026-11-07, once, the
+last log line an `mtk_afe_fe_hw_params` on an ETDM device). The amps' route isn't found yet:
+`aplay` on Playback_1 (DL0) fails at hw_params with DL0 routed to I2SOUT1, 2 or 4.
 
 ## Crashes at boot
 
