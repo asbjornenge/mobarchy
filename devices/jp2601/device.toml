@@ -1,0 +1,19 @@
+# Jolla Phone (2026), JP2601. Second hardware target.
+# Status: bringing up: Jolla's kernel and boot, Arch Linux ARM on userdata (see README.md).
+
+[device]
+codename = "jp2601"
+name = "Jolla Phone (2026)"
+arch = "aarch64"
+kind = "hardware"
+soc = "MediaTek Dimensity 7100 (MT6858)"
+gpu = "Mali-G610 MC2"
+memory = "12G"
+boot = "native"     # the bootloader and kernel Jolla ships; the root on userdata's LVM
+baseline = "sailfish-5.2"
+
+[[display]]
+id = "main"
+connector = "DSI-1"
+width = 1032
+height = 2272

@@ -1,0 +1,23 @@
+#!/bin/bash
+# jp2601 additions to the rootfs. os/image/build runs this inside the arm64 build container,
+# with the rootfs at /. Input (read-only, not in the repo):
+#   /extra/vendor  from Jolla's image: lib/modules/<version>, the modules Sailfish loads
+#                  (modules.load, one name a line), lib/firmware
+set -euo pipefail
+
+# Jolla's root-mount resizes the volumes on a first boot unless this says it was done.
+touch /.fs-resized
+
+if [ -d /extra/vendor/lib/modules ]; then
+    cp -r /extra/vendor/lib/modules/. /usr/lib/modules/
+    for dir in /usr/lib/modules/*/; do
+        depmod "$(basename "$dir")"
+    done
+    install -Dm644 /extra/vendor/modules.load /etc/modules-load.d/mobarchy-jp2601.conf
+    echo "jp2601: installed Jolla's modules: $(ls /usr/lib/modules | tr '\n' ' ')"
+fi
+if [ -d /extra/vendor/lib/firmware ]; then
+    install -d /usr/lib/firmware
+    cp -r /extra/vendor/lib/firmware/. /usr/lib/firmware/
+    echo "jp2601: installed Jolla's firmware ($(du -sh /usr/lib/firmware | cut -f1))"
+fi

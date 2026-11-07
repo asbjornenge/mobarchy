@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The smallest root that tells us what the Jolla can do: Arch Linux ARM, ssh over the USB
+# gadget, Jolla's modules, and no session (the full image, os/image/build, follows when the
+# screen and the GPU are understood).
+#
+#   devices/jp2601/scripts/bringup-rootfs --base <ArchLinuxARM-aarch64-latest.tar.gz>
+#                                         --vendor <dir> --out <dir>
+#
+# --vendor as in rootfs-hook. Access: ssh as "mob" with ~/.config/mobarchy/device_ed25519.
+set -euo pipefail
+repo_root="$(cd "$(dirname "$0")/../../.." && pwd)"
+base="" vendor="" out=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --base) base="$(realpath "$2")"; shift 2 ;;
+        --vendor) vendor="$(realpath "$2")"; shift 2 ;;
+        --out) out="$(realpath -m "$2")"; shift 2 ;;
+        *) echo "unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+[ -n "$base" ] && [ -n "$vendor" ] && [ -n "$out" ] || { sed -n 6,7p "$0" >&2; exit 2; }
+mkdir -p "$out"
+name=mobarchy-bringup-jp2601
+base_img="mobarchy-alarm-base:$(sha256sum "$base" | cut -c1-12)"
+docker image inspect "$base_img" >/dev/null 2>&1 || docker import --platform linux/arm64 "$base" "$base_img" >/dev/null
+docker rm -f "$name" >/dev/null 2>&1 || true
+docker run --platform linux/arm64 --name "$name" \
+    -e MOBARCHY_SSH_PUBKEY="$(cat "$HOME/.config/mobarchy/device_ed25519.pub")" \
+    -v "$repo_root:/src:ro" -v "$vendor:/extra/vendor:ro" \
+    "$base_img" /bin/bash -euo pipefail -c '
+    pacman-key --init >/dev/null && pacman-key --populate archlinuxarm >/dev/null
+    pacman -Rdd --disable-sandbox --noconfirm linux-aarch64 $(pacman -Qq | grep "^linux-firmware") >/dev/null 2>&1 || true
+    pacman -Syu --disable-sandbox --noconfirm --needed openssh sudo python usbutils pciutils kmod iw wpa_supplicant libdrm >/dev/null
+    rm -rf /var/cache/pacman/pkg/*
+
+    userdel -r alarm 2>/dev/null || true
+    useradd -m -G wheel,video,input,audio -s /bin/bash mob
+    # (bringing up: no finger or PIN to ask yet)
+    echo "mob ALL=(ALL:ALL) NOPASSWD: ALL" > /etc/sudoers.d/bringup && chmod 440 /etc/sudoers.d/bringup
+    passwd -l root >/dev/null
+    install -d -m700 -o mob -g mob /home/mob/.ssh
+    echo "$MOBARCHY_SSH_PUBKEY" > /home/mob/.ssh/authorized_keys
+    chown mob:mob /home/mob/.ssh/authorized_keys && chmod 600 /home/mob/.ssh/authorized_keys
+
+    install -Dm755 /src/os/rootfs/usr/lib/mobarchy/usb-gadget /usr/lib/mobarchy/usb-gadget
+    for f in $(cd /src/os/rootfs && find usr/lib/systemd/system etc/systemd/system -name "mobarchy-usb-gadget*" 2>/dev/null); do
+        install -Dm644 "/src/os/rootfs/$f" "/$f"
+    done
+    for f in $(cd /src/os/rootfs && find etc/systemd/network usr/lib/systemd/network -type f 2>/dev/null); do
+        install -Dm644 "/src/os/rootfs/$f" "/$f"
+    done
+    install -Dm644 /src/devices/jp2601/device.toml /etc/mobarchy/device.toml
+    echo jp2601 > /etc/hostname
+    # Logs that outlive a crash: recovery can read them.
+    install -d /var/log/journal
+
+    systemctl enable sshd systemd-networkd systemd-resolved mobarchy-usb-gadget >/dev/null 2>&1
+    systemctl set-default multi-user.target >/dev/null 2>&1
+    systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1
+    /src/devices/jp2601/scripts/rootfs-hook
+    echo "rootfs ready"
+'
+docker logs "$name" 2>/dev/null | grep -q "^rootfs ready$" || { docker logs "$name" 2>&1 | tail -20 >&2; echo "the rootfs script stopped early" >&2; exit 1; }
+docker export "$name" > "$out/rootfs.tar"
+docker rm "$name" >/dev/null
+echo "built $out/rootfs.tar ($(du -h "$out/rootfs.tar" | cut -f1))"
