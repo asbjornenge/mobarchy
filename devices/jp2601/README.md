@@ -40,3 +40,17 @@ way; `fastboot getvar unlocked` tells. **It empties `userdata`, which is where S
 
 The panel comes on dark, having lost its level, until the level is written again; the driver
 ignores the level it thinks it has. The shell does that at every screen on.
+
+## Crashes at boot
+
+Two, both reset the phone about 8 to 10 s in, with nothing in pstore. Found by writing `/dev/kmsg`
+to disk as it came, and rebooting until it happened.
+
+- `videogo` oopses in its own thread as it comes up (NULL in `__queue_work`, from
+  `videogo_send_delay_work`), about 1 boot in 8: not loaded (`etc/modprobe.d/mobarchy-videogo.conf`).
+- `mt6858_mt6369_dev_probe`, the audio machine driver, oopses when modules load in parallel, about
+  1 boot in 12: loaded one at a time, as Android does
+  (`etc/systemd/system/systemd-modules-load.service.d/`).
+
+With both: 35 boots of 35 clean (2026-11-07).
+
