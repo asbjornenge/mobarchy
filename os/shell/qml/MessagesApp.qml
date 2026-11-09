@@ -10,6 +10,7 @@ import Mobarchy.Shell
 // (the "+") starts a thread: a number, or a contact picked from those matching what is typed.
 Window {
     id: win
+    Clipboard { id: clipboard }
 
     visible: true
     title: qsTr("Messages")
@@ -236,7 +237,25 @@ Window {
                         color: message.modelData.incoming ? Theme.fg : Theme.bg
                         font { family: Theme.font; pixelSize: 15 }
                     }
+                    // held: the text to the clipboard (to send it again, or anywhere)
+                    MouseArea {
+                        anchors.fill: parent
+                        onPressAndHold: {
+                            clipboard.setText(message.modelData.text)
+                            copiedNote.restart()
+                        }
+                    }
                 }
+                }
+                Text {
+                    anchors.right: message.modelData.incoming ? undefined : parent.right
+                    anchors.left: message.modelData.incoming ? parent.left : undefined
+                    anchors.margins: 6
+                    visible: copiedNote.running
+                    text: qsTr("Copied")
+                    color: Theme.muted
+                    font { family: Theme.font; pixelSize: 12 }
+                    Timer { id: copiedNote; interval: 1500 }
                 }
                 Text {
                     anchors.right: parent.right
