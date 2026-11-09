@@ -1,0 +1,19 @@
+diff --git a/touch/common/goog_touch_interface.c b/touch/common/goog_touch_interface.c
+index 288e59b..7db2e99 100644
+--- a/touch/common/goog_touch_interface.c
++++ b/touch/common/goog_touch_interface.c
+@@ -2267,7 +2267,13 @@ static void panel_bridge_disable(struct drm_bridge *bridge)
+ 	if (bridge->encoder && bridge->encoder->crtc) {
+ 		const struct drm_crtc_state *crtc_state = bridge->encoder->crtc->state;
+ 
+-		if (drm_atomic_crtc_effectively_active(crtc_state))
++		/*
++		 * Mobarchy: still on only if the CRTC still drives this panel. With two panels, a
++		 * CRTC moved to the other one is active, and this panel's touch kept its screen-on
++		 * wakelock with the panel off (all night on 2026-11-08).
++		 */
++		if (drm_atomic_crtc_effectively_active(crtc_state) &&
++		    (crtc_state->encoder_mask & drm_encoder_mask(bridge->encoder)))
+ 			return;
+ 	}
+ 
