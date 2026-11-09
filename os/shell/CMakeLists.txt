@@ -111,6 +111,7 @@ qt_add_qml_module(mobarchy-shell
         qml/AlarmScreen.qml
         qml/ScreenFlash.qml
         qml/CallShade.qml
+        qml/CallScreen.qml
         qml/ApprovalSheet.qml
         qml/AuthSheet.qml
         qml/ThemesApp.qml

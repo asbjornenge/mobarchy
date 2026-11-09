@@ -18,6 +18,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QUuid>
 #include <QLoggingCategory>
 #include <QStandardPaths>
 #include <QTimer>
@@ -305,6 +306,8 @@ void Telephony::watchInterfaces(const QStringList &interfaces)
     m_interfaces = interfaces;
     if (interfaces.contains(SimIface))
         refreshSim();
+    else if (!m_simPresent)
+        checkSimLater();
     if (interfaces.contains(NetIface))
         refreshNetwork();
     if (interfaces.contains(CallManagerIface))
@@ -327,20 +330,35 @@ void Telephony::refreshSim()
             m_pinRequired = p.value(QStringLiteral("PinRequired"), QStringLiteral("none")).toString();
             m_pinRetries = retriesFor(p.value(QStringLiteral("Retries")), m_pinRequired);
             emit changed();
-            if (!m_simPresent) {
-                lookForSim();
-                // oFono does not always say when the modem has read a card (no PropertyChanged
-                // for Present): just after boot, nor when one is put in later: ask again while
-                // there is none, every 5 s for the first minute and every 15 s after, or the
-                // SIM stays "No SIM" and its PIN is never asked for.
-                const QString modem = m_modem;
-                QTimer::singleShot(m_simChecks++ < 12 ? 5000 : 15000, this, [this, modem] {
-                    if (m_modem == modem && !m_simPresent && m_interfaces.contains(SimIface))
-                        refreshSim();
-                });
-            }
+        }
+        if (!m_simPresent) {
+            lookForSim();
+            checkSimLater();
         }
         w->deleteLater();
+    });
+}
+
+// oFono does not always say when a modem has read a card (no PropertyChanged for Present):
+// just after boot, nor when one is put in later. So while there is none, ask again: this
+// modem, and the others (lookForSim), every 5 s for the first minute and every 15 s after,
+// or the SIM stays "No SIM" and its PIN is never asked for. Also when this modem has no SIM
+// interface (an empty slot can lose it), or the question failed: on 2026-11-09 the shell
+// followed the empty slot, stopped asking, and showed No SIM until restarted.
+void Telephony::checkSimLater()
+{
+    if (m_simCheckPending)
+        return;
+    m_simCheckPending = true;
+    QTimer::singleShot(m_simChecks++ < 12 ? 5000 : 15000, this, [this] {
+        m_simCheckPending = false;
+        if (m_simPresent)
+            return;
+        lookForSim();
+        if (!m_modem.isEmpty() && m_interfaces.contains(SimIface))
+            refreshSim();
+        else
+            checkSimLater();
     });
 }
 
@@ -348,8 +366,12 @@ void Telephony::simPropertyChanged(const QString &name, const QDBusVariant &valu
 {
     if (name == QLatin1String("Present")) {
         m_simPresent = value.variant().toBool();
-        if (!m_simPresent)
+        // (gone: the modem restarting, a card out. It may come back without a word: ask again)
+        if (!m_simPresent) {
             QTimer::singleShot(0, this, &Telephony::lookForSim);
+            m_simChecks = 0;
+            checkSimLater();
+        }
     }
     else if (name == QLatin1String("PinRequired"))
         m_pinRequired = value.variant().toString();
@@ -435,6 +457,8 @@ void Telephony::refreshNetwork()
         if (!r.isError()) {
             const QVariantMap p = r.value();
             m_registration = p.value(QStringLiteral("Status"), m_registration).toString();
+            if (m_registration == QLatin1String("registered") || m_registration == QLatin1String("roaming"))
+                QTimer::singleShot(2000, this, &Telephony::resendUnsent);
             m_operator = p.value(QStringLiteral("Name")).toString();
             m_signal = p.value(QStringLiteral("Strength")).toInt();
             m_technology = p.value(QStringLiteral("Technology")).toString();
@@ -446,8 +470,11 @@ void Telephony::refreshNetwork()
 
 void Telephony::networkPropertyChanged(const QString &name, const QDBusVariant &value)
 {
-    if (name == QLatin1String("Status"))
+    if (name == QLatin1String("Status")) {
         m_registration = value.variant().toString();
+        if (m_registration == QLatin1String("registered") || m_registration == QLatin1String("roaming"))
+            QTimer::singleShot(2000, this, &Telephony::resendUnsent);
+    }
     else if (name == QLatin1String("Name"))
         m_operator = value.variant().toString();
     else if (name == QLatin1String("Strength"))
@@ -652,12 +679,94 @@ void Telephony::rebuildCalls()
 void Telephony::sendMessage(const QString &to, const QString &text)
 {
     qCInfo(lcTel) << "SMS to" << to << "on" << m_modem;
-    if (m_modem.isEmpty() || to.isEmpty()) {
-        emit failed(tr("Send message"), m_modem.isEmpty() ? tr("no modem") : tr("no number"));
+    if (to.isEmpty()) {
+        emit failed(tr("Send message"), tr("no number"));
         return;
     }
-    call(m_modem, MessageIface, QStringLiteral("SendMessage"), {to, text}, this, tr("Send message"));
-    storeMessage(to, text, false);
+    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    storeMessage(to, text, false, id, QStringLiteral("sending"));
+    submitMessage(to, text, id);
+}
+
+void Telephony::submitMessage(const QString &to, const QString &text, const QString &id)
+{
+    if (m_modem.isEmpty() || !m_interfaces.contains(MessageIface)) {
+        setMessageStatus(id, QStringLiteral("failed"));
+        emit messageNotSent(to, text);
+        return;
+    }
+    QDBusMessage m = QDBusMessage::createMethodCall(Service, m_modem, MessageIface, QStringLiteral("SendMessage"));
+    m.setArguments({to, text});
+    auto *w = new QDBusPendingCallWatcher(bus().asyncCall(m), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this, to, text, id](QDBusPendingCallWatcher *w) {
+        QDBusPendingReply<QDBusObjectPath> r = *w;
+        if (r.isError()) {
+            qCWarning(lcTel) << "SMS not sent:" << r.error().message();
+            setMessageStatus(id, QStringLiteral("failed"));
+            emit messageNotSent(to, text);
+        } else {
+            // oFono queues it: org.ofono.Message's State says when it went (or didn't)
+            const QString path = r.value().path();
+            m_sending.insert(path, id);
+            bus().connect(Service, path, QStringLiteral("org.ofono.Message"), QStringLiteral("PropertyChanged"),
+                          this, SLOT(messageStateChanged(QString,QDBusVariant,QDBusMessage)));
+        }
+        w->deleteLater();
+    });
+}
+
+void Telephony::messageStateChanged(const QString &name, const QDBusVariant &value, const QDBusMessage &message)
+{
+    if (name != QLatin1String("State"))
+        return;
+    const QString path = message.path();
+    const QString id = m_sending.value(path);
+    const QString state = value.variant().toString();
+    if (id.isEmpty() || (state != QLatin1String("sent") && state != QLatin1String("failed")))
+        return;
+    bus().disconnect(Service, path, QStringLiteral("org.ofono.Message"), QStringLiteral("PropertyChanged"),
+                     this, SLOT(messageStateChanged(QString,QDBusVariant,QDBusMessage)));
+    m_sending.remove(path);
+    setMessageStatus(id, state);
+    if (state == QLatin1String("failed")) {
+        const QVariantMap all = threads();
+        for (auto it = all.cbegin(); it != all.cend(); ++it)
+            for (const QVariant &v : it.value().toList())
+                if (v.toMap().value(QStringLiteral("id")).toString() == id)
+                    emit messageNotSent(it.key(), v.toMap().value(QStringLiteral("text")).toString());
+    }
+}
+
+// Once on a network: what didn't go is sent again (each at most 5 times), and what was still
+// "sending" when the shell last stopped (a restart, the phone off) with it. The owner asked for
+// both on 2026-11-09, after an SMS sent with no network went without a word.
+void Telephony::resendUnsent()
+{
+    // (only the shell's own instance: an app's would send them a second time)
+    if (!m_keeper || m_modem.isEmpty() || !m_interfaces.contains(MessageIface))
+        return;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const QVariantMap all = threads();
+    for (auto it = all.cbegin(); it != all.cend(); ++it) {
+        for (const QVariant &v : it.value().toList()) {
+            const QVariantMap msg = v.toMap();
+            const QString id = msg.value(QStringLiteral("id")).toString();
+            const QString status = msg.value(QStringLiteral("status")).toString();
+            // still "sending": left from before this shell, or long ago (an app that sent it
+            // and closed before oFono said how it went)
+            const bool stale = status == QLatin1String("sending") && !m_sending.values().contains(id)
+                               && (!m_resentThisSession
+                                   || now - msg.value(QStringLiteral("time")).toLongLong() > 300);
+            if (id.isEmpty() || msg.value(QStringLiteral("incoming")).toBool()
+                || (status != QLatin1String("failed") && !stale)
+                || msg.value(QStringLiteral("tries"), 0).toInt() >= 5)
+                continue;
+            qCInfo(lcTel) << "sending again an SMS to" << it.key();
+            setMessageStatus(id, QStringLiteral("sending"));
+            submitMessage(it.key(), msg.value(QStringLiteral("text")).toString(), id);
+        }
+    }
+    m_resentThisSession = true;
 }
 
 static QString callsPath()
@@ -706,7 +815,8 @@ QVariantMap Telephony::threads() const
     return QJsonDocument::fromJson(in.readAll()).object().toVariantMap();
 }
 
-void Telephony::storeMessage(const QString &number, const QString &text, bool incoming)
+void Telephony::storeMessage(const QString &number, const QString &text, bool incoming,
+                             const QString &id, const QString &status)
 {
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                         + QStringLiteral("/mobarchy");
@@ -728,9 +838,14 @@ void Telephony::storeMessage(const QString &number, const QString &text, bool in
         }
     }
     QJsonArray thread = root.value(key).toArray();
-    thread.append(QJsonObject{{QStringLiteral("text"), text},
-                              {QStringLiteral("incoming"), incoming},
-                              {QStringLiteral("time"), QDateTime::currentSecsSinceEpoch()}});
+    QJsonObject message{{QStringLiteral("text"), text},
+                        {QStringLiteral("incoming"), incoming},
+                        {QStringLiteral("time"), QDateTime::currentSecsSinceEpoch()}};
+    if (!id.isEmpty()) {
+        message[QStringLiteral("id")] = id;
+        message[QStringLiteral("status")] = status;
+    }
+    thread.append(message);
     root.remove(key);
     const QString fullest = digits(number).size() > digits(key).size() ? number : key;
     root[fullest] = thread;
@@ -741,3 +856,39 @@ void Telephony::storeMessage(const QString &number, const QString &text, bool in
     }
     emit messagesChanged();
 }
+
+void Telephony::setMessageStatus(const QString &id, const QString &status)
+{
+    const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                         + QStringLiteral("/mobarchy/messages.json");
+    QJsonObject root;
+    QFile in(path);
+    if (in.open(QIODevice::ReadOnly))
+        root = QJsonDocument::fromJson(in.readAll()).object();
+    in.close();
+    bool found = false;
+    for (auto it = root.begin(); it != root.end() && !found; ++it) {
+        QJsonArray thread = it.value().toArray();
+        for (int i = 0; i < thread.size(); i++) {
+            QJsonObject m = thread.at(i).toObject();
+            if (m.value(QStringLiteral("id")).toString() != id)
+                continue;
+            m[QStringLiteral("status")] = status;
+            if (status == QLatin1String("sending"))
+                m[QStringLiteral("tries")] = m.value(QStringLiteral("tries")).toInt() + 1;
+            thread[i] = m;
+            it.value() = thread;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return;
+    QSaveFile out(path);
+    if (out.open(QIODevice::WriteOnly)) {
+        out.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        out.commit();
+    }
+    emit messagesChanged();
+}
+

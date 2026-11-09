@@ -30,6 +30,7 @@ What the container sees is decided here and in the device's [android] section of
 import argparse
 import glob
 import os
+import re
 import shutil
 import stat
 import struct
@@ -565,7 +566,48 @@ def vendor_firmware(on):
         FIRMWARE_PATH.write_text(str(fw) if on else "")
 
 
+def radio_off(port: str) -> None:
+    """AT+CFUN=0: the radio off (a detach from the network), answered with OK when done."""
+    fd = os.open(port, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+    try:
+        os.write(fd, b"AT+CFUN=0\r")
+        answer, end = b"", time.monotonic() + 10
+        while time.monotonic() < end and b"OK" not in answer and b"ERROR" not in answer:
+            time.sleep(0.2)
+            try:
+                answer += os.read(fd, 4096)
+            except BlockingIOError:
+                pass
+        print(f"radio off: {answer.decode(errors='replace').split()[-1:] or 'no answer'}", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def stop_gently():
+    """As Android shuts down: the radio off first (the modem detaches from the network and
+    writes its NV data), then Android's init stops its services in order (sys.powerctl), and
+    only then is anything killed. (Tried against the modem that searches for no network after a
+    reboot until its NV data is rebuilt: that still happens with this, 2026-11-09.)"""
+    state = run("lxc-info", "-P", LXC_PATH, "-n", NAME, "-s", "-H", check=False,
+                capture_output=True, text=True).stdout.strip()
+    if state != "RUNNING":
+        return
+    # (oFono is stopped before us: it is bound to this service. The modem's AT port, where
+    # the device has one, takes the radio off as Android's RIL does at shutdown.)
+    at = device_config().get("at_port")
+    if at and Path(at).exists():
+        radio_off(at)
+    time.sleep(3)           # (the detach and the NV write that follows it)
+    run("lxc-attach", "-P", LXC_PATH, "-n", NAME, "--clear-env", "-v", "PATH=/system/bin:/vendor/bin",
+        "--", "/system/bin/setprop", "sys.powerctl", "shutdown", check=False, capture_output=True, timeout=5)
+    run("lxc-wait", "-P", LXC_PATH, "-n", NAME, "-s", "STOPPED", "-t", "15", check=False, capture_output=True)
+
+
 def stop():
+    try:
+        stop_gently()
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"stopping gently: {e}", file=sys.stderr)
     run("lxc-stop", "-P", LXC_PATH, "-n", NAME, "-k", check=False, capture_output=True)
     # A container whose lxc-start is gone (killed) can't be reached by lxc-stop, but its
     # processes live on in LXC's cgroup: kill what is left there. Two containers at once

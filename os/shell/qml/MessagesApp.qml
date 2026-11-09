@@ -210,24 +210,42 @@ Window {
             spacing: 8
             boundsBehavior: Theme.boundsBehavior
             model: win.open !== "" ? (win.threadData[win.open] ?? []) : []
-            delegate: Row {
+            delegate: Column {
+                id: message
                 required property var modelData
                 width: thread.width
+                spacing: 3
+                // an outgoing SMS: whether it went (Telephony keeps the status in messages.json)
+                readonly property string status: modelData.incoming ? "" : (modelData.status ?? "")
+                Row {
+                width: thread.width
                 height: childrenRect.height
-                layoutDirection: modelData.incoming ? Qt.LeftToRight : Qt.RightToLeft
+                layoutDirection: message.modelData.incoming ? Qt.LeftToRight : Qt.RightToLeft
                 Rectangle {
                     width: Math.min(bubble.implicitWidth + 24, thread.width * 0.8)
                     height: bubble.implicitHeight + 18
                     radius: 16
-                    color: modelData.incoming ? Theme.panel : Theme.accent
+                    color: message.modelData.incoming ? Theme.panel
+                           : message.status === "failed" ? Theme.red : Theme.accent
+                    opacity: message.status === "sending" ? 0.6 : 1
                     Text {
                         id: bubble
                         anchors { left: parent.left; right: parent.right; margins: 12; verticalCenter: parent.verticalCenter }
-                        text: modelData.text
+                        text: message.modelData.text
                         wrapMode: Text.Wrap
-                        color: modelData.incoming ? Theme.fg : Theme.bg
+                        color: message.modelData.incoming ? Theme.fg : Theme.bg
                         font { family: Theme.font; pixelSize: 15 }
                     }
+                }
+                }
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 6
+                    visible: message.status === "sending" || message.status === "failed"
+                    text: message.status === "sending" ? qsTr("Sending…")
+                          : qsTr("Not sent: it goes again when there is a network")
+                    color: message.status === "failed" ? Theme.red : Theme.muted
+                    font { family: Theme.font; pixelSize: 12 }
                 }
             }
             onCountChanged: positionViewAtEnd()

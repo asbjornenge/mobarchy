@@ -470,6 +470,13 @@ QtObject {
     readonly property bool inCall: telephony.calls.some(c => c.state === "active" || c.state === "dialing"
                                                          || c.state === "alerting" || c.state === "held")
     readonly property Proximity proximity: Proximity { active: shell.inCall && !shell.telephony.speaker }
+    // A call with the phone locked: taken over the lock screen, without unlocking.
+    readonly property CallScreen callScreen: CallScreen {
+        telephony: shell.telephony
+        contacts: shell.contacts
+        haptics: shell.haptics
+        locked: shell.lockScreen.shown
+    }
     readonly property CallShade callShade: CallShade { shown: shell.proximity.near }
 
     // A call coming in rings (the ringtone, over and over, and a buzz) until it is answered,
@@ -522,6 +529,11 @@ QtObject {
     property var messageNotes: ({})     // notification id -> the sender's number
     readonly property Connections incomingMessage: Connections {
         target: shell.telephony
+        function onMessageNotSent(to, text) {
+            shell.notifications.post(qsTr("Message not sent"),
+                                     qsTr("To %1: it goes again when there is a network").arg(shell.contacts.nameFor(to) || to),
+                                     "org.mobarchy.Messages")
+        }
         function onMessageReceived(from, text) {
             const id = shell.notifications.post(shell.contacts.nameFor(from) || from, text, "org.mobarchy.Messages")
             const notes = shell.messageNotes

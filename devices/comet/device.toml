@@ -57,6 +57,8 @@ buzz_index = 0
 
 # The Android container for telephony (ADR 0014; os/rootfs/usr/lib/mobarchy/android-container).
 [android]
+# the modem's AT port: the radio is turned off here before the container stops
+at_port = "/dev/umts_router"
 partitions = ["system", "system_ext", "product", "vendor"]   # from super, read-only
 init = "/usr/share/mobarchy/android/comet.rc"
 # writes comet's adaptations of vendor files (thermal, display and OpenCL configuration)

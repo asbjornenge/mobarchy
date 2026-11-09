@@ -91,7 +91,10 @@ public:
     Q_INVOKABLE void sendTones(const QString &tones);  // DTMF while in a call
 
     Q_INVOKABLE void sendMessage(const QString &to, const QString &text);
-    // the SMS threads: { number: [{text, incoming, time}] } (from messages.json, ADR 0031)
+    // the SMS threads: { number: [{text, incoming, time, id, status}] } (from messages.json,
+    // ADR 0031). An outgoing one has an id and a status: "sending", "sent" or "failed"; the
+    // failed (and those still sending when the shell stopped) are sent again once the phone
+    // is on a network.
     Q_INVOKABLE QVariantMap threads() const;
     // the calls made and taken, newest first: [{number, time (epoch s), outgoing, answered,
     // seconds}] (calls.json, kept by the shell's instance)
@@ -106,6 +109,8 @@ signals:
     void incomingCall(const QString &path, const QString &number);
     void messageReceived(const QString &from, const QString &text);
     void failed(const QString &what, const QString &reason);
+    // an SMS didn't go (it is sent again on a network): for a notification
+    void messageNotSent(const QString &to, const QString &text);
 
 private slots:
     void modemAdded(const QDBusObjectPath &path, const QVariantMap &properties);
@@ -119,6 +124,7 @@ private slots:
     void callRemoved(const QDBusObjectPath &path);
     void callPropertyChanged(const QString &name, const QDBusVariant &value, const QDBusMessage &message);
     void incomingMessage(const QString &text, const QVariantMap &info);
+    void messageStateChanged(const QString &name, const QDBusVariant &value, const QDBusMessage &message);
     void serviceUp();
     void serviceDown();
     void callAudioChanged(const QString &iface, const QVariantMap &changed, const QStringList &);
@@ -133,15 +139,23 @@ private:
     void refreshNetwork();
     void refreshCalls();
     void rebuildCalls();
-    void storeMessage(const QString &number, const QString &text, bool incoming);
+    void storeMessage(const QString &number, const QString &text, bool incoming,
+                      const QString &id = QString(), const QString &status = QString());
+    void setMessageStatus(const QString &id, const QString &status);
+    void submitMessage(const QString &to, const QString &text, const QString &id);
+    void resendUnsent();
+    QHash<QString, QString> m_sending;     // oFono's message path -> our message id
+    bool m_resentThisSession = false;      // "sending" left from before this shell: failed
 
     QString m_modem;                 // the active modem's object path ("/ril_0")
     QHash<QString, QVariantMap> m_modems;  // every modem oFono has: path -> properties
     void lookForSim();               // the active modem has no SIM: use one that has
+    void checkSimLater();            // ask again in a while, while there is no SIM
     QStringList m_interfaces;        // the modem's ofono interfaces now
     bool m_online = false;
     bool m_simPresent = false;
     int m_simChecks = 0;             // asked again while the modem has not read the SIM
+    bool m_simCheckPending = false;
     QString m_pinRequired = QStringLiteral("none");
     int m_pinRetries = -1;
     QString m_operator;
