@@ -28,6 +28,7 @@ import array
 import ctypes
 import fcntl
 import os
+import signal
 import socket
 import struct
 import sys
@@ -39,6 +40,8 @@ GRACE_AFTER_WAKE = 5.0      # s: the event that woke it reaches the shell (a cal
 GRACE_AFTER_PACKET = 1.0    # s: a packet for us (Wi-Fi) has been taken in
 GRACE_AFTER_OK = 3.0        # s: the screen just went off
 EARLY = 30                  # s: the RTC wakes this much before an alarm
+COUNT_WAIT = 5.0            # s: the kernel's wakeup sources waited for, the sleep filter on
+LOOK = 0.5                  # s: between looks at whether sleep is still wanted, while waiting
 STAY_AWAKE = Path("/run/mobarchy/stay-awake")
 WAKEUP_COUNT = Path("/sys/power/wakeup_count")
 STATE = Path("/sys/power/state")
@@ -151,17 +154,60 @@ def others_need_it() -> bool:
     return os.system("systemctl is-active --quiet mobarchy-hotspot-ap") == 0
 
 
+class _Look(Exception):
+    pass
+
+
+def _look(*_):
+    raise _Look
+
+
+def wakeup_count(wanted, path: Path = WAKEUP_COUNT, wait: float = COUNT_WAIT) -> str | None:
+    """The kernel's wakeup count, read once no wakeup source is active; None if one stayed
+    active for `wait` seconds, or sleep stopped being wanted meanwhile (wanted() false).
+
+    The read waits in the kernel for as long as any source is active, and Wi-Fi is under the
+    sleep filter all the while: with mobile data's packets, and then the touch screen's
+    source once the screen was on, it waited for as long as the screen stayed on, Wi-Fi
+    connected and deaf (2026-11-10). So the wait is looked up from (a signal ends the read)."""
+    before = signal.signal(signal.SIGALRM, _look)
+    until = time.monotonic() + wait
+    try:
+        while True:
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, LOOK)
+                count = os.read(fd, 64).decode().strip()
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                return count or None
+            except _Look:
+                if not wanted() or time.monotonic() >= until:
+                    return None
+            except OSError:
+                return None
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                os.close(fd)
+    except _Look:       # (the alarm, between the read and its being turned off)
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
 def suspend_once(runtime: Path, wifi: Wifi) -> bool:
     """One suspend, if the kernel agrees; True if it slept."""
+    def wanted() -> bool:
+        return (runtime / "sleep-ok").exists() and not STAY_AWAKE.exists()
+
     if STAY_AWAKE.exists():
         wifi.asleep(False)
         return False
     wifi.asleep(True)
-    try:
-        count = WAKEUP_COUNT.read_text().strip()      # (waits while a wakeup source is active)
-    except OSError:
-        return False
-    if not (runtime / "sleep-ok").exists() or STAY_AWAKE.exists():
+    count = wakeup_count(wanted)
+    if count is None or not wanted():
+        # (not on the way to a sleep after all: the network works again)
+        wifi.asleep(False)
         return False
     try:
         WAKEUP_COUNT.write_text(count)                # refused: an event since
@@ -214,7 +260,10 @@ def main() -> int:
             backoff = 0.1
             time.sleep(GRACE_AFTER_PACKET if "dhdpcie" in wake_irq() else GRACE_AFTER_WAKE)
         else:
-            time.sleep(backoff)
+            # (looked up from: the screen coming on is not kept waiting for Wi-Fi's filter)
+            until = time.monotonic() + backoff
+            while time.monotonic() < until and (runtime / "sleep-ok").exists():
+                time.sleep(min(LOOK, backoff))
             backoff = min(backoff * 2, 60.0)
 
 

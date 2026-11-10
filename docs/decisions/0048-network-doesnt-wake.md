@@ -42,3 +42,22 @@ keepalive from something that matters: the packets are encrypted.
   2026-11-06 did nothing for the minute before the key was pressed. It seemed to work because Wi-Fi
   woke the phone every few seconds, and the pending touch interrupt was handled then. Android does
   this in AoC (see `devices/comet/README.md`, Touch: tap to wake), which Mobarchy doesn't run.
+
+## The filter for sleep is not held while something else keeps the phone awake (2026-11-10)
+
+The filter goes on before the wakeup count is read, and that read waits in the kernel for as
+long as any wakeup source is active. With Wi-Fi quiet that was a moment. With another source
+active (mobile data's packets, then the touch screen's once the screen was on) it waited for
+as long as the screen stayed on: Wi-Fi connected and deaf, no address after a move between
+access points, everything over mobile data at home.
+
+`suspend` now looks up from that wait every half second and gives it 5 s: sleep no longer
+wanted (the screen on, `stay-awake`), or a source still active, and the screen-off filter is
+back. The pause between refused tries is looked up from too. Seen on the phone: the screen
+turned on brings Wi-Fi its address at once. With a wake lock held and the screen off, Wi-Fi
+answered 21 of 60 pings in the first minute (each try mutes it for up to 5 s; the tries
+come further apart, up to a minute).
+
+Still open: not putting the filter on at all while a source other than Wi-Fi's is active;
+and what comes in over mobile data wakes the phone (the modem's `cp2ap_wakeup`), which this
+decision doesn't cover.
