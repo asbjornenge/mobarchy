@@ -1,4 +1,5 @@
 #include "apps.h"
+#include "appfreezer.h"
 #include "launch.h"
 
 #include <QDir>
@@ -168,6 +169,8 @@ bool AppModel::launch(const QString &appId)
 
     QString base = id;
     base.chop(int(sizeof(".desktop") - 1));
+    // (a second start hands over to the first, which has to be awake for it)
+    AppFreezer::thawFor(unitSafe(base));
     const QString unit = QStringLiteral("app-mobarchy-%1-%2.scope")
                              .arg(unitSafe(base))
                              .arg(QRandomGenerator::global()->generate(), 8, 16, QChar(u'0'));

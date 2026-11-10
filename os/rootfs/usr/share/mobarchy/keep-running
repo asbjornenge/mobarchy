@@ -1,0 +1,8 @@
+# Apps that keep running out of sight (ADR 0051): an app id, or a part of one, a line. The
+# owner's own are in ~/.config/mobarchy/keep-running.
+# 1Password: the browser and the command line ask it for logins while it is in the background.
+onepassword
+# Mobarchy's browser and the web apps in it rest by themselves: the page stops, the process
+# listens for Web Push (ADR 0052).
+org.mobarchy.Browser
+mobarchy-webapp

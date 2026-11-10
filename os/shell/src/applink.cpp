@@ -1,5 +1,6 @@
 #include "applink.h"
 
+#include "appfreezer.h"
 #include "launch.h"
 
 #include <QDBusConnection>
@@ -50,6 +51,7 @@ void AppLink::Show(const QString &arg)
 
 void AppLink::open(const QString &name, const QString &flag, const QString &arg)
 {
+    AppFreezer::thawFor(name);      // (frozen, it would not hear us)
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (bus.interface() && bus.interface()->isServiceRegistered(name)) {
         bus.asyncCall(QDBusMessage::createMethodCall(name, pathFor(name), name, QStringLiteral("Show")) << arg);

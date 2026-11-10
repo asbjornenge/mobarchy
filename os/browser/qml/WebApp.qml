@@ -23,12 +23,42 @@ Window {
                  .replace(/ Safari\//, " Mobile Safari/")
     }
 
+    // the notifications shown now: the phone's id -> the page's notification
+    property var notes: ({})
+    WebNotifier {
+        id: notifier
+        onActivated: (id) => {
+            const n = win.notes[id]
+            if (!n)
+                return
+            n.click()
+            win.requestActivate()
+        }
+        onClosed: (id) => {
+            const n = win.notes[id]
+            if (n) {
+                n.close()
+                delete win.notes[id]
+            }
+        }
+    }
     WebEngineProfile {
         id: profile
         storageName: "app-" + appId
         offTheRecord: false
         persistentCookiesPolicy: WebEngineProfile.AllowPersistentCookies
         httpCacheType: WebEngineProfile.DiskHttpCache
+        // Web Push: the app's server reaches it through the browser engine's push service (a
+        // connection this process keeps), its service worker shows a notification, and that
+        // is the phone's own (ADR 0052).
+        isPushServiceEnabled: true
+        onPresentNotification: (notification) => {
+            const id = notifier.post(notification.title, notification.message, appId)
+            if (!id)
+                return
+            win.notes[id] = notification
+            notification.show()
+        }
         onDownloadRequested: (download) => {
             download.downloadDirectory = StandardPaths.writableLocation(StandardPaths.DownloadLocation)
                 .toString().replace("file://", "")
@@ -42,6 +72,10 @@ Window {
     property bool reshowing: false
     property real inactiveSince: 0
     onActiveChanged: {
+        if (active && resting) {
+            view.lifecycleState = WebEngineView.LifecycleState.Active
+            resting = false
+        }
         if (!active) {
             inactiveSince = Date.now()
         } else if (inactiveSince > 0 && Date.now() - inactiveSince > 2000) {
@@ -50,10 +84,26 @@ Window {
         }
     }
 
+    // Out of sight for a while (and silent): the page rests. Its scripts stop and it draws
+    // nothing, so it costs nothing, while this process still hears the push service: a push
+    // wakes the page's service worker, which shows its notification (ADR 0052). Back in
+    // front, the page goes on where it was.
+    property bool resting: false
+    Timer {
+        interval: 10000
+        running: !win.active && !win.resting
+        repeat: true
+        onTriggered: {
+            if (view.recentlyAudible || view.loading)
+                return
+            win.resting = true
+            view.lifecycleState = WebEngineView.LifecycleState.Frozen
+        }
+    }
     WebEngineView {
         id: view
         anchors.fill: parent
-        visible: !win.reshowing
+        visible: !win.reshowing && !win.resting
         profile: profile
         url: BrowserBus.startUrls()[0]
         settings.scrollAnimatorEnabled: true

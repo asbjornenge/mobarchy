@@ -25,6 +25,8 @@ public:
 signals:
     // a window went fullscreen, or came out of it (on the workspace in view)
     void fullscreenEvent();
+    // windows opened, closed or moved, another one or workspace in front, a monitor on or off
+    void windowsChanged();
 
 private:
     QString socketPath(const QString &name) const;

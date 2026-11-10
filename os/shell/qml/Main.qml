@@ -54,6 +54,8 @@ QtObject {
     // An app gone fullscreen (a film) keeps to the upper half: the window maximized there, the
     // app told it is fullscreen (Hyprland's fullscreenstate: internal 1, client 2). Out of
     // laptop mode, the one in front fullscreen again.
+    // Apps out of sight are frozen (ADR 0051)
+    readonly property AppFreezer freezer: AppFreezer { screenOn: shell.screen.on }
     readonly property Hyprland hyprland: Hyprland {
         onFullscreenEvent: shell.fitFullscreen()
     }

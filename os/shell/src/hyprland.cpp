@@ -16,6 +16,11 @@ Hyprland::Hyprland(QObject *parent)
             m_pending.remove(0, end + 1);
             if (line.startsWith("fullscreen>>"))
                 emit fullscreenEvent();
+            else if (line.startsWith("activewindowv2>>") || line.startsWith("workspacev2>>")
+                     || line.startsWith("openwindow>>") || line.startsWith("closewindow>>")
+                     || line.startsWith("movewindowv2>>") || line.startsWith("focusedmonv2>>")
+                     || line.startsWith("monitoraddedv2>>") || line.startsWith("monitorremovedv2>>"))
+                emit windowsChanged();
         }
     });
     // (Hyprland restarted, or not up yet: again in a moment)

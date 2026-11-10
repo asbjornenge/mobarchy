@@ -50,12 +50,39 @@ Window {
         return ua.replace(/ QtWebEngine\/[\d.]+/, "")
     }
     property string defaultAgent
+    property var notes: ({})
+    WebNotifier {
+        id: notifier
+        onActivated: (id) => {
+            const n = win.notes[id]
+            if (!n)
+                return
+            n.click()
+            win.requestActivate()
+        }
+        onClosed: (id) => {
+            const n = win.notes[id]
+            if (n) {
+                n.close()
+                delete win.notes[id]
+            }
+        }
+    }
     WebEngineProfile {
         id: profile
         storageName: "default"
         offTheRecord: false
         persistentCookiesPolicy: WebEngineProfile.AllowPersistentCookies
         httpCacheType: WebEngineProfile.DiskHttpCache
+        // Web Push and the pages' notifications, as the phone's own (ADR 0052)
+        isPushServiceEnabled: true
+        onPresentNotification: (notification) => {
+            const id = notifier.post(notification.title, notification.message, "org.mobarchy.Browser")
+            if (!id)
+                return
+            win.notes[id] = notification
+            notification.show()
+        }
         onDownloadRequested: (download) => {
             download.downloadDirectory = StandardPaths.writableLocation(StandardPaths.DownloadLocation)
                 .toString().replace("file://", "")
@@ -101,12 +128,63 @@ Window {
             // The bar floats over the page: a page that changed size with the bar would be
             // laid out again on every swipe that shows or hides it, and jump.
             anchors.fill: parent
-            visible: win.current === view && !win.reshowing
+            visible: win.current === view && !win.reshowing && !resting
             profile: profile
+            // Not in front for a while (another tab, or the browser behind another app), and
+            // silent: the page rests, as a web app's does (WebApp.qml, ADR 0052). A page that
+            // plays goes on playing.
+            property bool resting: false
+            readonly property bool inFront: win.current === view && win.active
+            onInFrontChanged: {
+                if (inFront && resting) {
+                    lifecycleState = WebEngineView.LifecycleState.Active
+                    resting = false
+                }
+            }
+            Timer {
+                interval: 10000
+                running: !view.inFront && !view.resting
+                repeat: true
+                onTriggered: {
+                    if (view.recentlyAudible || view.loading)
+                        return
+                    view.resting = true
+                    view.lifecycleState = WebEngineView.LifecycleState.Frozen
+                }
+            }
             settings.scrollAnimatorEnabled: true
             settings.fullScreenSupportEnabled: true
             settings.touchIconsEnabled: true
             property real lastY: 0
+            // A page that doesn't scroll itself (an app with its own scrolling parts, a fixed
+            // field at the bottom) never moves, so the bar would never go: the finger's own way
+            // then says it. Up the screen hides the bar, down shows it. (Passive: the page
+            // gets every touch as before.)
+            Item {      // (over the page: the page's own item takes its touches before a handler of ours on it would see them)
+                anchors.fill: parent
+                z: 1
+                PointHandler {
+                    id: finger
+                    acceptedDevices: PointerDevice.TouchScreen
+                    property real startY: 0
+                    property real pageY: 0
+                    onActiveChanged: {
+                        if (active) {
+                            startY = point.position.y
+                            pageY = view.scrollPosition.y
+                        }
+                    }
+                    onPointChanged: {
+                        if (!active || Math.abs(view.scrollPosition.y - pageY) > 2)
+                            return      // (the page scrolls: the bar follows that, below)
+                        const moved = point.position.y - startY
+                        if (moved < -48)
+                            win.barShown = false
+                        else if (moved > 48)
+                            win.barShown = true
+                    }
+                }
+            }
             // a picture of the page as it was last shown (the tabs' list shows it)
             property var shot: null
             // Back (or forward) to where the page was scrolled: where each page was left is
