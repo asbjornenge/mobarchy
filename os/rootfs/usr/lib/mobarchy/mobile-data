@@ -48,8 +48,13 @@ def run(*cmd: str) -> bool:
 
 
 def internet_apn(mcc: str, mnc: str, spn: str) -> dict:
-    """The internet APN for a SIM from mobile-broadband-provider-info: {value, username,
-    password}, or {}. oFono provisions from the same file, but gives up when several
+    return provider_apn(mcc, mnc, spn, "internet")
+
+
+def provider_apn(mcc: str, mnc: str, spn: str, usage: str) -> dict:
+    """The APN of that usage ("internet", "mms") for a SIM from
+    mobile-broadband-provider-info: {value, username, password, mmsc, mmsproxy}, or {}.
+    oFono provisions from the same file, but gives up when several
     providers share the network code and none is the SIM's by name (a virtual operator:
     Talkmore on Telenor's 242 01). Then the network's own operator, listed first, is taken:
     virtual operators mostly use its APN."""
@@ -62,10 +67,12 @@ def internet_apn(mcc: str, mnc: str, spn: str) -> dict:
         if not any(n.get("mcc") == mcc and n.get("mnc") == mnc for n in p.iter("network-id")):
             continue
         for a in p.iter("apn"):
-            if any(u.get("type") == "internet" for u in a.iter("usage")):
+            if any(u.get("type") == usage for u in a.iter("usage")):
                 found.append(((p.findtext("name") or "").strip(), {
                     "value": a.get("value", ""), "username": a.findtext("username") or "",
-                    "password": a.findtext("password") or ""}))
+                    "password": a.findtext("password") or "",
+                    "mmsc": (a.findtext("mmsc") or "").strip(),
+                    "mmsproxy": (a.findtext("mmsproxy") or "").strip()}))
                 break
     named = [apn for name, apn in found if spn and name.lower() == spn.lower()]
     return (named or [apn for _, apn in found] or [{}])[0]
@@ -181,6 +188,11 @@ class Modem:
 
     def find_context(self) -> None:
         r = self.call(self.path, "org.ofono.ConnectionManager", "GetContexts")
+        # (the MMS context too, ADR 0055: the MMS engine turns it on itself when it has a
+        # message to fetch or send, and reads the MMS centre and its proxy from it)
+        for path, p in (r[0] if r else []):
+            if p.get("Type") == "mms" and not p.get("AccessPointName"):
+                self.provision_mms(path)
         for path, p in (r[0] if r else []):
             if p.get("Type") == "internet":
                 if path != self.context:
@@ -207,6 +219,19 @@ class Modem:
             return
         log(f"{self.path}: APN {apn['value']!r}")
         for name, key in (("AccessPointName", "value"), ("Username", "username"), ("Password", "password")):
+            if apn[key] or name == "AccessPointName":
+                self.set(context, "org.ofono.ConnectionContext", name, GLib.Variant("s", apn[key]))
+
+    def provision_mms(self, context: str) -> None:
+        sim = self.props(self.path, "org.ofono.SimManager")
+        apn = provider_apn(sim.get("MobileCountryCode", ""), sim.get("MobileNetworkCode", ""),
+                           sim.get("ServiceProviderName", ""), "mms")
+        if not apn.get("value") or not apn.get("mmsc"):
+            log(f"{self.path}: no MMS settings known for this SIM")
+            return
+        log(f"{self.path}: MMS through {apn['mmsc']}" + (f" by {apn['mmsproxy']}" if apn["mmsproxy"] else ""))
+        for name, key in (("AccessPointName", "value"), ("Username", "username"), ("Password", "password"),
+                          ("MessageCenter", "mmsc"), ("MessageProxy", "mmsproxy")):
             if apn[key] or name == "AccessPointName":
                 self.set(context, "org.ofono.ConnectionContext", name, GLib.Variant("s", apn[key]))
 

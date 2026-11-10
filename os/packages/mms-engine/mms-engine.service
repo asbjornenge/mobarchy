@@ -5,8 +5,7 @@ Description=MMS engine: messages fetched and sent through the operator's MMS cen
 # In the owner's session, as on Sailfish: what it fetches is the owner's, and its settings
 # are per SIM in the owner's dconf. Kept running: oFono's push forwarder calls it by name on
 # the system bus when a notification comes.
-Type=dbus
-BusName=org.nemomobile.MmsEngine
+# (its name is on the system bus, which a session's systemd doesn't watch: not Type=dbus)
 ExecStart=/usr/bin/mms-engine -o syslog -k
 Restart=on-failure
 RestartSec=5
