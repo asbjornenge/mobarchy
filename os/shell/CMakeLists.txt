@@ -57,6 +57,7 @@ qt_add_qml_module(mobarchy-shell
         src/spotify.cpp src/spotify.h
         src/proximity.cpp src/proximity.h
         src/hotspot.cpp src/hotspot.h
+        src/mmshandler.cpp src/mmshandler.h
         src/torch.cpp src/torch.h
         src/fingerprint.cpp src/fingerprint.h
         src/iconprovider.h

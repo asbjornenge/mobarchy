@@ -1,0 +1,57 @@
+# Jolla's MMS engine (ADR 0055): takes the MMS notifications oFono's push forwarder hands
+# it, fetches and sends messages through the operator's MMS centre over the modem's MMS
+# context, and gives what it got to a handler on the system bus (org.nemomobile.MmsHandler:
+# Mobarchy's shell). Runs in the owner's session (a user unit), as on Sailfish. Built for plain oFono contexts (not Sailfish's connection manager), and
+# without the Qt 5 image resizer (JPEGs are resized with libjpeg). Pinned to a commit: the
+# repository has no release tags.
+# Build: tools/pkg-build mms-engine
+
+pkgname=mms-engine
+_commit=0b764cec72564ef8be4d2a6cc6bdedac82a112f1
+pkgver=1.0.82
+pkgrel=1
+pkgdesc='MMS engine (Sailfish OS)'
+arch=(x86_64 aarch64)
+backup=(etc/mms-engine.conf)
+url='https://github.com/sailfishos/mms-engine'
+license=(GPL-2.0-only)
+depends=(glib2 dbus dconf libsoup3 gmime3 libjpeg-turbo libpng libexif file
+         libglibutil libgofono libwspcodec libdbusaccess libdbuslog ofono)
+makedepends=(git glib2-devel)
+source=("git+$url.git#commit=$_commit"
+        0001-libsoup-3.patch
+        mms-engine.conf
+        mms-engine.service
+        org.nemomobile.MmsHandler.conf)
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+# The engine is written for libsoup 2.4, which Arch no longer has: its HTTP task (and the
+# test suite's HTTP server) moved to libsoup 3. The suite's retrieve, send, cancel and
+# read-report tests pass with it (make -C mms-lib/test/test_retrieve MMS_RESIZE=none test,
+# and so on; test_resize's PNG case needs the Qt 5 resizer this build leaves out).
+prepare() {
+	cd $pkgname
+	patch -p1 < ../0001-libsoup-3.patch
+}
+
+build() {
+	cd $pkgname
+	make -C mms-engine KEEP_SYMBOLS=1 MMS_RESIZE=none MMS_ENGINE_VERSION="$pkgver" release
+	make -C mms-dump KEEP_SYMBOLS=1 release
+	make -C mms-send KEEP_SYMBOLS=1 release
+}
+
+package() {
+	cd $pkgname
+	install -Dm755 mms-engine/build/release/mms-engine -t "$pkgdir/usr/bin"
+	install -Dm755 mms-dump/build/release/mms-dump mms-send/build/release/mms-send -t "$pkgdir/usr/bin"
+	install -Dm644 ../mms-engine.service -t "$pkgdir/usr/lib/systemd/user"
+	install -Dm644 ../mms-engine.conf -t "$pkgdir/etc"
+	install -Dm644 mms-engine/org.nemomobile.MmsEngine.dbus.conf \
+		"$pkgdir/usr/share/dbus-1/system.d/org.nemomobile.MmsEngine.conf"
+	install -Dm644 ../org.nemomobile.MmsHandler.conf -t "$pkgdir/usr/share/dbus-1/system.d"
+	install -Dm644 mms-engine/org.nemomobile.MmsEngine.push.conf \
+		"$pkgdir/etc/ofono/push_forwarder.d/org.nemomobile.MmsEngine.conf"
+	install -Dm644 mms-settings-dconf/spec/org.nemomobile.mms.sim.gschema.xml -t "$pkgdir/usr/share/glib-2.0/schemas"
+	install -Dm644 LICENSE.GPL2 -t "$pkgdir/usr/share/licenses/$pkgname"
+}

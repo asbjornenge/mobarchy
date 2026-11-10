@@ -1,5 +1,7 @@
 #include "telephony.h"
 
+#include "mmshandler.h"
+
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -13,6 +15,7 @@
 #include <QDebug>
 #include <QDir>
 #include <QFile>
+#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -107,9 +110,19 @@ void call(const QString &path, const QString &iface, const QString &method,
 
 }  // namespace
 
+QList<Telephony *> Telephony::s_all;
+
 Telephony::Telephony(QObject *parent)
     : QObject(parent)
 {
+    s_all.append(this);
+    connect(this, &QObject::destroyed, this, [this] { s_all.removeAll(this); });
+    // MMS (ADR 0055): the instance that keeps the messages is who the MMS engine hands them
+    // to (its `keeper` is set as it is made: looked at once that is done)
+    QTimer::singleShot(0, this, [this] {
+        if (m_keeper)
+            (new MmsHandler(this))->registerOnBus();
+    });
     qDBusRegisterMetaType<OfonoObject>();
     qDBusRegisterMetaType<OfonoObjectList>();
 
@@ -857,7 +870,7 @@ void Telephony::storeMessage(const QString &number, const QString &text, bool in
     emit messagesChanged();
 }
 
-void Telephony::setMessageStatus(const QString &id, const QString &status)
+bool Telephony::changeMessage(const QString &id, const std::function<void(QJsonObject &)> &change)
 {
     const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
                          + QStringLiteral("/mobarchy/messages.json");
@@ -873,9 +886,7 @@ void Telephony::setMessageStatus(const QString &id, const QString &status)
             QJsonObject m = thread.at(i).toObject();
             if (m.value(QStringLiteral("id")).toString() != id)
                 continue;
-            m[QStringLiteral("status")] = status;
-            if (status == QLatin1String("sending"))
-                m[QStringLiteral("tries")] = m.value(QStringLiteral("tries")).toInt() + 1;
+            change(m);
             thread[i] = m;
             it.value() = thread;
             found = true;
@@ -883,12 +894,91 @@ void Telephony::setMessageStatus(const QString &id, const QString &status)
         }
     }
     if (!found)
-        return;
+        return false;
     QSaveFile out(path);
     if (out.open(QIODevice::WriteOnly)) {
         out.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
         out.commit();
     }
-    emit messagesChanged();
+    for (Telephony *t : std::as_const(s_all))
+        emit t->messagesChanged();
+    return true;
+}
+
+void Telephony::setMessageStatus(const QString &id, const QString &status)
+{
+    changeMessage(id, [&](QJsonObject &m) {
+        m[QStringLiteral("status")] = status;
+        if (status == QLatin1String("sending"))
+            m[QStringLiteral("tries")] = m.value(QStringLiteral("tries")).toInt() + 1;
+    });
+}
+
+// ---- MMS (ADR 0055): kept with the SMS, its files in mobarchy/mms/<id>/ ----
+
+QString Telephony::mmsNotified(const QString &from, const QString &subject, const QString &location)
+{
+    // (the operator sends a notification again until the message is fetched: one record)
+    const QString id = QStringLiteral("mms-") + QString::fromLatin1(
+        QCryptographicHash::hash((from + location).toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
+    if (changeMessage(id, [](QJsonObject &) {}))
+        return id;
+    storeMessage(from, subject, true, id, QStringLiteral("receiving"));
+    return id;
+}
+
+void Telephony::mmsReceiveState(const QString &id, bool failed)
+{
+    changeMessage(id, [&](QJsonObject &m) {
+        if (m.value(QStringLiteral("status")).toString() != QLatin1String("received"))
+            m[QStringLiteral("status")] = failed ? QStringLiteral("failed") : QStringLiteral("receiving");
+    });
+}
+
+void Telephony::mmsReceived(const QString &id, const QString &from, const QString &subject, uint date,
+                            const QList<QPair<QString, QString>> &parts)
+{
+    // The engine's files are its own to clear away: copies, beside the messages.
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                        + QStringLiteral("/mobarchy/mms/") + id;
+    QDir().mkpath(dir);
+    QStringList texts;
+    QJsonArray attachments;
+    if (!subject.isEmpty())
+        texts << subject;
+    for (const auto &[file, contentType] : parts) {
+        const QString type = contentType.section(u';', 0, 0).trimmed().toLower();
+        if (type == QLatin1String("application/smil"))      // the layout: not shown
+            continue;
+        if (type == QLatin1String("text/plain")) {
+            QFile f(file);
+            if (f.open(QIODevice::ReadOnly))
+                texts << QString::fromUtf8(f.readAll()).trimmed();
+            continue;
+        }
+        const QString kept = dir + u'/' + QFileInfo(file).fileName();
+        QFile::remove(kept);
+        if (!QFile::copy(file, kept)) {
+            qCWarning(lcTel) << "MMS" << id << ": a part could not be kept:" << file;
+            continue;
+        }
+        attachments.append(QJsonObject{{QStringLiteral("path"), kept}, {QStringLiteral("type"), type}});
+    }
+    texts.removeAll(QString());
+    const QString text = texts.join(u'\n');
+    const auto fill = [&](QJsonObject &m) {
+        m[QStringLiteral("text")] = text;
+        m[QStringLiteral("status")] = QStringLiteral("received");
+        m[QStringLiteral("attachments")] = attachments;
+        if (date)
+            m[QStringLiteral("time")] = qint64(date);
+    };
+    if (!changeMessage(id, fill)) {     // (no notification seen for it: stored now)
+        storeMessage(from, text, true, id, QStringLiteral("received"));
+        changeMessage(id, fill);
+    }
+    for (Telephony *t : std::as_const(s_all))
+        emit t->messageReceived(from, !text.isEmpty() ? text
+                                : attachments.size() == 1 ? tr("A picture") : tr("%n pictures", nullptr, attachments.size()));
 }
 

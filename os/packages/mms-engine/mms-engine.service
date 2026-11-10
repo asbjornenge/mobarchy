@@ -1,0 +1,15 @@
+[Unit]
+Description=MMS engine: messages fetched and sent through the operator's MMS centre (ADR 0055)
+
+[Service]
+# In the owner's session, as on Sailfish: what it fetches is the owner's, and its settings
+# are per SIM in the owner's dconf. Kept running: oFono's push forwarder calls it by name on
+# the system bus when a notification comes.
+Type=dbus
+BusName=org.nemomobile.MmsEngine
+ExecStart=/usr/bin/mms-engine -o syslog -k
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

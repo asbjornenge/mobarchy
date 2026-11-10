@@ -1,0 +1,25 @@
+# Jolla's client library for oFono, for the MMS engine (ADR 0055).
+# Build: tools/pkg-build libgofono
+
+pkgname=libgofono
+pkgver=2.1.6
+pkgrel=1
+pkgdesc='Client library for oFono (Sailfish OS)'
+arch=(x86_64 aarch64)
+url='https://github.com/sailfishos/libgofono'
+license=(BSD-3-Clause)
+depends=(glib2 libglibutil)
+makedepends=(git glib2-devel)
+source=("git+$url.git#tag=$pkgver")
+sha256sums=('SKIP')
+
+build() {
+	cd $pkgname
+	make LIBDIR=/usr/lib KEEP_SYMBOLS=1 release pkgconfig
+}
+
+package() {
+	cd $pkgname
+	make LIBDIR=/usr/lib DESTDIR="$pkgdir" install-dev
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

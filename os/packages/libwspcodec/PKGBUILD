@@ -1,0 +1,25 @@
+# The WSP codec taken out of oFono's mmsd: for oFono's push forwarder and the MMS engine (ADR 0055).
+# Build: tools/pkg-build libwspcodec
+
+pkgname=libwspcodec
+pkgver=2.2.7
+pkgrel=1
+pkgdesc='WSP (WAP) encoding and decoding library'
+arch=(x86_64 aarch64)
+url='https://github.com/sailfishos/libwspcodec'
+license=(GPL-2.0-only)
+depends=(glib2)
+makedepends=(git)
+source=("git+$url.git#tag=$pkgver")
+sha256sums=('SKIP')
+
+build() {
+	cd $pkgname
+	make LIBDIR=/usr/lib KEEP_SYMBOLS=1 release pkgconfig
+}
+
+package() {
+	cd $pkgname
+	make LIBDIR=/usr/lib DESTDIR="$pkgdir" install-dev
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

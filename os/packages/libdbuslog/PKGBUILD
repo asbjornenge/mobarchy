@@ -1,0 +1,25 @@
+# Jolla's library for a service's log read over D-Bus: for the MMS engine (ADR 0055).
+# Build: tools/pkg-build libdbuslog
+
+pkgname=libdbuslog
+pkgver=1.0.22
+pkgrel=1
+pkgdesc='Logging over D-Bus (Sailfish OS)'
+arch=(x86_64 aarch64)
+url='https://github.com/sailfishos/libdbuslog'
+license=(BSD-3-Clause)
+depends=(glib2 dbus libglibutil libdbusaccess)
+makedepends=(git glib2-devel)
+source=("git+$url.git#tag=$pkgver")
+sha256sums=('SKIP')
+
+build() {
+	cd $pkgname
+	make LIBDIR=/usr/lib KEEP_SYMBOLS=1 release pkgconfig
+}
+
+package() {
+	cd $pkgname
+	make LIBDIR=/usr/lib DESTDIR="$pkgdir" -C server install-dev
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

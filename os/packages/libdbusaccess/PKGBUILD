@@ -1,0 +1,25 @@
+# Jolla's D-Bus access control library: for the MMS engine (ADR 0055).
+# Build: tools/pkg-build libdbusaccess
+
+pkgname=libdbusaccess
+pkgver=1.0.20
+pkgrel=1
+pkgdesc='Access control for D-Bus services (Sailfish OS)'
+arch=(x86_64 aarch64)
+url='https://github.com/sailfishos/libdbusaccess'
+license=(BSD-3-Clause)
+depends=(glib2 libglibutil)
+makedepends=(git glib2-devel bison flex)
+source=("git+$url.git#tag=$pkgver")
+sha256sums=('SKIP')
+
+build() {
+	cd $pkgname
+	make LIBDIR=/usr/lib KEEP_SYMBOLS=1 release pkgconfig
+}
+
+package() {
+	cd $pkgname
+	make LIBDIR=/usr/lib DESTDIR="$pkgdir" install-dev
+	install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

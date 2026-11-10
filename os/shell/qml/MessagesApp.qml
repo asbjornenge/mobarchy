@@ -133,7 +133,8 @@ Window {
                     Text {
                         width: parent.width
                         // (one line: a long message's lines run into the next row otherwise)
-                        text: (row.last && row.last.incoming ? "" : "→ ") + (row.last ? row.last.text.replace(/\s+/g, " ") : "")
+                        text: (row.last && row.last.incoming ? "" : "→ ") + (!row.last ? "" : row.last.text !== "" ? row.last.text.replace(/\s+/g, " ")
+                                 : (row.last.attachments ?? []).length ? "\u{F0100}  " + qsTr("Picture") : "")
                         maximumLineCount: 1
                         color: row.unread ? Theme.fg : Theme.muted
                         font { family: Theme.font; pixelSize: 13 }
@@ -218,9 +219,58 @@ Window {
                 spacing: 3
                 // an outgoing SMS: whether it went (Telephony keeps the status in messages.json)
                 readonly property string status: modelData.incoming ? "" : (modelData.status ?? "")
+                // an MMS coming in (ADR 0055): on its way, here, or not fetched
+                readonly property string fetching: modelData.incoming ? (modelData.status ?? "") : ""
+                // what came with it: pictures shown, anything else named
+                Repeater {
+                    model: message.modelData.attachments ?? []
+                    delegate: Item {
+                        id: attachment
+                        required property var modelData
+                        readonly property bool picture: (modelData.type ?? "").startsWith("image/")
+                        width: thread.width
+                        height: picture ? shown.height : named.height
+                        Image {
+                            id: shown
+                            visible: attachment.picture
+                            anchors.left: message.modelData.incoming ? parent.left : undefined
+                            anchors.right: message.modelData.incoming ? undefined : parent.right
+                            source: attachment.picture ? "file://" + attachment.modelData.path : ""
+                            asynchronous: true
+                            autoTransform: true
+                            fillMode: Image.PreserveAspectFit
+                            // (decoded no bigger than shown: a camera's picture is many megapixels)
+                            sourceSize.width: thread.width * 0.75 * Screen.devicePixelRatio
+                            width: Math.min(thread.width * 0.75, implicitWidth > 0 ? implicitWidth / Screen.devicePixelRatio : thread.width * 0.75)
+                            height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 160
+                            TapHandler { onTapped: Qt.openUrlExternally("file://" + attachment.modelData.path) }
+                        }
+                        Rectangle {
+                            id: named
+                            visible: !attachment.picture
+                            anchors.left: message.modelData.incoming ? parent.left : undefined
+                            anchors.right: message.modelData.incoming ? undefined : parent.right
+                            width: Math.min(nameText.implicitWidth + 24, thread.width * 0.8)
+                            height: nameText.implicitHeight + 18
+                            radius: 16
+                            color: Theme.panel
+                            border.color: Theme.line
+                            Text {
+                                id: nameText
+                                anchors { left: parent.left; right: parent.right; margins: 12; verticalCenter: parent.verticalCenter }
+                                text: "\u{F0066}  " + (attachment.modelData.path ?? "").split("/").pop()
+                                elide: Text.ElideMiddle
+                                color: Theme.fg
+                                font { family: Theme.font; pixelSize: 14 }
+                            }
+                            TapHandler { onTapped: Qt.openUrlExternally("file://" + attachment.modelData.path) }
+                        }
+                    }
+                }
                 Row {
                 width: thread.width
                 height: childrenRect.height
+                visible: message.modelData.text !== ""
                 layoutDirection: message.modelData.incoming ? Qt.LeftToRight : Qt.RightToLeft
                 Rectangle {
                     width: Math.min(bubble.implicitWidth + 24, thread.width * 0.8)
@@ -256,6 +306,15 @@ Window {
                     color: Theme.muted
                     font { family: Theme.font; pixelSize: 12 }
                     Timer { id: copiedNote; interval: 1500 }
+                }
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 6
+                    visible: message.fetching === "receiving" || message.fetching === "failed"
+                    text: message.fetching === "receiving" ? qsTr("A picture message is being fetched…")
+                          : qsTr("A picture message could not be fetched")
+                    color: message.fetching === "failed" ? Theme.red : Theme.muted
+                    font { family: Theme.font; pixelSize: 12 }
                 }
                 Text {
                     anchors.right: parent.right

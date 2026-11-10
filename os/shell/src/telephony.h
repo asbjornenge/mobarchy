@@ -7,10 +7,13 @@
 // number), so the agent can read and write them too (the alarms' pattern, ADR 0028).
 #pragma once
 
+#include <functional>
+
 #include <QDBusMessage>
 #include <QDBusObjectPath>
 #include <QDBusVariant>
 #include <QHash>
+#include <QJsonObject>
 #include <QObject>
 #include <QSet>
 #include <QStringList>
@@ -100,6 +103,13 @@ public:
     // seconds}] (calls.json, kept by the shell's instance)
     Q_INVOKABLE QVariantList recentCalls() const;
 
+    // MMS (ADR 0055), from the MMS engine through MmsHandler: a message is on its way (the
+    // id it is kept under), could not be fetched, or is here with its parts (file, type).
+    QString mmsNotified(const QString &from, const QString &subject, const QString &location);
+    void mmsReceiveState(const QString &id, bool failed);
+    void mmsReceived(const QString &id, const QString &from, const QString &subject, uint date,
+                     const QList<QPair<QString, QString>> &parts);
+
 signals:
     void changed();
     void callsChanged();
@@ -142,6 +152,9 @@ private:
     void storeMessage(const QString &number, const QString &text, bool incoming,
                       const QString &id = QString(), const QString &status = QString());
     void setMessageStatus(const QString &id, const QString &status);
+    // One stored message changed in place; false if there is none with that id.
+    bool changeMessage(const QString &id, const std::function<void(QJsonObject &)> &change);
+    static QList<Telephony *> s_all;       // every instance: all show what one stored
     void submitMessage(const QString &to, const QString &text, const QString &id);
     void resendUnsent();
     QHash<QString, QString> m_sending;     // oFono's message path -> our message id

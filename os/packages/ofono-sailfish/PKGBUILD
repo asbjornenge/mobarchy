@@ -1,17 +1,19 @@
 # oFono, Sailfish OS's branch: the telephony daemon (modems, SIM, SMS, calls, data) with
 # the "slot" API that the binder plugin (Android's radio HAL) needs (ADR 0014). Upstream
 # oFono doesn't have it. Pinned to a commit: the branch has no release tags.
+# With its push forwarder (ADR 0055): WAP pushes (an MMS notification) handed to the service
+# that /etc/ofono/push_forwarder.d names for their content type.
 # Build: tools/pkg-build ofono-sailfish
 
 pkgname=ofono-sailfish
 _commit=c89e86786a5526232286c1129e16948693fc0686
 pkgver=1.29+git20260827
-pkgrel=1
+pkgrel=2
 pkgdesc='Telephony daemon (Sailfish OS branch of oFono)'
 arch=(x86_64 aarch64)
 url='https://github.com/sailfishos/ofono'
 license=(GPL-2.0-only)
-depends=(glib2 dbus libglibutil systemd-libs mobile-broadband-provider-info)
+depends=(glib2 dbus libglibutil libwspcodec systemd-libs mobile-broadband-provider-info)
 makedepends=(git dbus-glib)
 provides=(ofono)
 conflicts=(ofono)
@@ -30,6 +32,7 @@ build() {
 		--disable-static \
 		--disable-rilmodem --disable-isimodem --disable-qmimodem \
 		--disable-bluetooth --disable-upower \
+		--enable-sailfish-pushforwarder \
 		--with-systemdunitdir=/usr/lib/systemd/system
 	make
 }
