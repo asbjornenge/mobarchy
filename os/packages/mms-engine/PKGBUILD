@@ -9,7 +9,7 @@
 pkgname=mms-engine
 _commit=0b764cec72564ef8be4d2a6cc6bdedac82a112f1
 pkgver=1.0.82
-pkgrel=2
+pkgrel=3
 pkgdesc='MMS engine (Sailfish OS)'
 arch=(x86_64 aarch64)
 backup=(etc/mms-engine.conf)
