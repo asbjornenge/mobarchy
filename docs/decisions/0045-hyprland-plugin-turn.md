@@ -54,3 +54,17 @@ The owner chose the second.
 - A broken plugin can take the compositor down; unloading it must leave nothing behind
   (its listeners go with it).
 - The plugin is the place for further compositor work of this kind (folding, for one).
+
+## The panel that takes over arrives (2026-11-10)
+
+A fold showed the other panel's first frames as they came: the app at its old size, then laid
+out again. The owner asked for a change of panel animated with intent. The plugin now lets the
+panel that takes over arrive: dark for a moment (`plugin:mobarchy:arrive_hold_ms`, 90) while
+the app lays itself out, then the picture comes forward over `arrive_ms` (320), fading in and
+growing from 90 % onto a bigger panel (opened) or settling from 108 % onto a smaller one
+(closed). Seen in the simulator with a second, virtual output taking over (on the real output:
+screen copies such as grim's don't show the plugin's last pass). Not yet seen on the phone.
+
+Still open: the dark moment is a fixed time, not "until the app has drawn at its new size";
+and the picture could come from where the old panel's was (a snapshot of it), not from dark.
+

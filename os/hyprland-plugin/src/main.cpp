@@ -6,6 +6,11 @@
 // size and the picture jumps. Here, for a moment after, each frame as Hyprland has drawn it
 // (live, in the new orientation) is turned back to where the screen was and eases round to
 // rest, shrunk to fit while it is crosswise: the screen seems to turn, as a phone's does.
+//
+// A fold is one panel off and the other on. Hyprland shows the other's first frames as they
+// come: the app at its old size, then laid out again, a jump or two. Here the panel that takes
+// over arrives: dark for a moment (the app lays itself out unseen), then the picture comes
+// forward, growing into a bigger panel (opened) or settling onto a smaller one (closed).
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/output/Monitor.hpp>
@@ -43,9 +48,17 @@ struct Turn {
 };
 std::map<std::string, wl_output_transform> g_before;    // transforms as they were before a reload
 std::map<std::string, Turn> g_turns;                     // monitors turning now
+struct Arrival {
+    std::chrono::steady_clock::time_point start;
+    double from = 1;        // the picture's scale as it comes forward
+};
+std::map<std::string, Arrival> g_arrivals;               // monitors taking over now
+SP<Config::Values::CIntValue> g_arriveMs;                // how long the picture takes to come forward (ms)
+SP<Config::Values::CIntValue> g_arriveHoldMs;            // dark before it (ms)
 struct Shown {
     std::string monitor;
     WORKSPACEID workspace;
+    double      area = 0;   // the monitor's size (logical px²): a bigger one after it is an opening
 };
 std::optional<Shown> g_shown;                            // in view before a reload
 std::vector<CHyprSignalListener> g_listeners;
@@ -73,21 +86,28 @@ void tick()
             it = g_turns.erase(it);
         else
             ++it;
-    if (g_turns.empty()) {
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = g_arrivals.begin(); it != g_arrivals.end();)
+        if (std::chrono::duration<double, std::milli>(now - it->second.start).count()
+            > g_arriveHoldMs->value() + g_arriveMs->value() + std::chrono::duration<double, std::milli>(Tail).count())
+            it = g_arrivals.erase(it);
+        else
+            ++it;
+    if (g_turns.empty() && g_arrivals.empty()) {
         g_pHyprRenderer->m_directScanoutBlocked = false;
         return;
     }
     for (const auto& m : State::monitorState()->monitors())
-        if (g_turns.contains(m->m_name))
+        if (g_turns.contains(m->m_name) || g_arrivals.contains(m->m_name))
             g_pHyprRenderer->damageMonitor(m);
     g_tick->updateTimeout(Tick);
 }
 
 // Draws the frame as rendered so far (the whole pass before it) turned and scaled about the
-// middle, black around: the last element of the frame.
+// middle, black around (and through it, less than opaque): the last element of the frame.
 class CTurnElement : public IPassElement {
   public:
-    CTurnElement(double angle, double scale) : m_angle(angle), m_scale(scale) {}
+    CTurnElement(double angle, double scale, double alpha = 1) : m_angle(angle), m_scale(scale), m_alpha(alpha) {}
 
     std::vector<UP<IPassElement>> draw() override
     {
@@ -114,7 +134,8 @@ class CTurnElement : public IPassElement {
         CBox turned = {size.x * (1 - m_scale) / 2, size.y * (1 - m_scale) / 2, size.x * m_scale, size.y * m_scale};
         turned.rot  = m_angle;
         g_pHyprRenderer->pushMonitorTransformEnabled(true);
-        GL::g_pHyprOpenGL->renderTexture(copy->getTexture(), turned, {});
+        if (m_alpha > 0.001)
+            GL::g_pHyprOpenGL->renderTexture(copy->getTexture(), turned, {.a = float(m_alpha)});
         g_pHyprRenderer->popMonitorTransformEnabled();
         return {};
     }
@@ -126,7 +147,7 @@ class CTurnElement : public IPassElement {
     bool             disableSimplification() override { return true; }
 
   private:
-    double m_angle, m_scale;
+    double m_angle, m_scale, m_alpha;
 };
 
 void remember()
@@ -135,7 +156,7 @@ void remember()
     for (const auto& m : State::monitorState()->monitors())
         g_before[m->m_name] = m->m_transform;
     if (const auto mon = Desktop::focusState()->monitor(); mon && mon->m_activeWorkspace)
-        g_shown = Shown{mon->m_name, mon->m_activeWorkspace->m_id};
+        g_shown = Shown{mon->m_name, mon->m_activeWorkspace->m_id, mon->m_size.x * mon->m_size.y};
 }
 
 // After a reload took away the monitor in view (a fold: one panel off, the other on, in one
@@ -150,7 +171,8 @@ void follow()
     // (the reload's monitor rules are applied after it, and the layout may change in between)
     if (std::ranges::any_of(mons, [](const auto& m) { return m->m_name == g_shown->monitor; }))
         return;
-    const auto ws = State::workspaceState()->query().id(g_shown->workspace).run();
+    const auto   ws  = State::workspaceState()->query().id(g_shown->workspace).run();
+    const double was = g_shown->area;
     g_shown.reset();
     auto target = Desktop::focusState()->monitor();
     if (!target || !target->m_enabled)
@@ -175,6 +197,13 @@ void follow()
         window = ws->getFocusCandidate();
     if (window && Desktop::focusState()->window() != window)
         Desktop::focusState()->fullWindowFocus(window, Desktop::FOCUS_REASON_WORKSPACE_CHANGE);
+    // and the panel arrives: opened onto a bigger one the picture grows into it, closed onto a
+    // smaller one it settles down on it
+    const double area = target->m_size.x * target->m_size.y;
+    g_arrivals[target->m_name] = {std::chrono::steady_clock::now(), area >= was ? 0.9 : 1.08};
+    g_pHyprRenderer->m_directScanoutBlocked = true;
+    g_pHyprRenderer->damageMonitor(target);
+    g_tick->updateTimeout(Tick);
 }
 
 // After a reload: the monitors whose transform changed start turning.
@@ -202,7 +231,7 @@ void compare()
 // (a whole frame each time while turning)
 void pre(PHLMONITOR mon)
 {
-    if (mon && g_turns.contains(mon->m_name))
+    if (mon && (g_turns.contains(mon->m_name) || g_arrivals.contains(mon->m_name)))
         mon->m_forceFullFrames = std::max(mon->m_forceFullFrames, 1);
 }
 
@@ -211,6 +240,15 @@ void stage(eRenderStage stage)
     if (stage != RENDER_LAST_MOMENT)
         return;
     const auto mon = g_pHyprRenderer->m_renderData.pMonitor.lock();
+    if (const auto arrival = mon ? g_arrivals.find(mon->m_name) : g_arrivals.end(); arrival != g_arrivals.end()) {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - arrival->second.start).count();
+        const double p  = std::clamp((ms - g_arriveHoldMs->value()) / std::max<int64_t>(1, g_arriveMs->value()), 0.0, 1.0);
+        if (p < 1) {
+            const double ease = 1 - std::pow(1 - p, 3);
+            g_pHyprRenderer->m_renderPass.add(makeUnique<CTurnElement>(0, arrival->second.from + (1 - arrival->second.from) * ease, ease));
+        }
+        return;
+    }
     const auto it  = mon ? g_turns.find(mon->m_name) : g_turns.end();
     if (it == g_turns.end())
         return;
@@ -239,6 +277,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
     }
     g_duration = makeShared<Config::Values::CIntValue>("plugin:mobarchy:turn_ms", "How long the screen takes to turn (ms)", 350);
     HyprlandAPI::addConfigValueV2(g_handle, g_duration);
+    g_arriveMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:arrive_ms", "How long the picture takes to come forward on the panel that takes over (ms)", 320);
+    HyprlandAPI::addConfigValueV2(g_handle, g_arriveMs);
+    g_arriveHoldMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:arrive_hold_ms", "How long that panel is dark first, while the app lays itself out (ms)", 90);
+    HyprlandAPI::addConfigValueV2(g_handle, g_arriveHoldMs);
 
     g_tick = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { tick(); }, nullptr);
     g_pEventLoopManager->addTimer(g_tick);
@@ -264,6 +306,7 @@ APICALL EXPORT void PLUGIN_EXIT()
     g_pEventLoopManager->removeTimer(g_tick);
     g_tick.reset();
     g_turns.clear();
+    g_arrivals.clear();
     g_shown.reset();
     g_pHyprRenderer->m_directScanoutBlocked = false;
 }
