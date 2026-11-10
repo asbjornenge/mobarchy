@@ -5,6 +5,7 @@
 
 #include <fcntl.h>
 #include <memory>
+#include <thread>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -57,19 +58,24 @@ void ClipboardDevice::zwlr_data_control_device_v1_finished()
     qWarning() << "clipboard: data control device finished";
 }
 
-void ClipboardSource::zwlr_data_control_source_v1_send(const QString &, int32_t fd)
+void ClipboardSource::zwlr_data_control_source_v1_send(const QString &mime, int32_t fd)
 {
-    // Small texts (MaxBytes): written in one go.
-    const char *p = m_text.constData();
-    qsizetype left = m_text.size();
-    while (left > 0) {
-        const ssize_t n = ::write(fd, p, size_t(left));
-        if (n <= 0)
-            break;
-        p += n;
-        left -= n;
-    }
-    ::close(fd);
+    // Written beside the shell's own work: the app pasting reads at its own pace, and a
+    // picture is megabytes. (QByteArray shares its data: the thread's copy costs nothing.)
+    std::thread([data = m_data.value(mime), fd] {
+        const char *p = data.constData();
+        qsizetype left = data.size();
+        while (left > 0) {
+            const ssize_t n = ::write(fd, p, size_t(left));
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break;
+            p += n;
+            left -= n;
+        }
+        ::close(fd);
+    }).detach();
 }
 
 // --- Clipboard -----------------------------------------------------------------------------
@@ -103,10 +109,110 @@ void Clipboard::setup()
 
 void Clipboard::onSelection(ClipboardOffer *offer)
 {
+    ++m_generation;
     // (emptied: a password manager clearing what it put there, or its owner gone)
     if (!offer)
         forget();
+    // An app's copy is taken over, to be there when its app isn't. Not the shell's own, and
+    // not a secret: that stays with its password manager, which takes it away again.
+    // (asked of the offer before the text's reading, below, lets go of it)
+    if (m_keeper && offer && !offer->mimeTypes.contains(OwnType) && !offer->mimeTypes.contains(SecretHint))
+        takeOver(offer);
     read(offer, m_reading, [this](const QString &text, bool keep) { received(text, keep); });
+}
+
+namespace {
+// What one take-over has read so far.
+struct Taking {
+    QHash<QString, QByteArray> data;
+    qsizetype bytes = 0;
+    int pending = 0;
+    bool done = false;
+};
+
+// (X11's bookkeeping, offered by XWayland's apps: not content)
+bool isContent(const QString &type)
+{
+    static const QStringList NotContent = {QStringLiteral("TARGETS"), QStringLiteral("MULTIPLE"),
+                                           QStringLiteral("TIMESTAMP"), QStringLiteral("SAVE_TARGETS")};
+    return !type.isEmpty() && !NotContent.contains(type);
+}
+} // namespace
+
+void Clipboard::takeOver(ClipboardOffer *offer)
+{
+    QStringList types;
+    for (const QString &t : std::as_const(offer->mimeTypes))
+        if (isContent(t) && !types.contains(t) && types.size() < KeepTypes)
+            types << t;
+    auto taking = std::make_shared<Taking>();
+    const int generation = m_generation;
+    const auto finish = [this, taking, generation] {
+        if (taking->done)
+            return;
+        taking->done = true;
+        // (another copy since, or more than is kept: left with its app)
+        if (generation != m_generation || taking->data.isEmpty() || taking->bytes > KeepBytes)
+            return;
+        own(taking->data);
+    };
+    for (const QString &type : std::as_const(types)) {
+        int fds[2];
+        if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0)
+            continue;
+        offer->receive(type, fds[1]);
+        ::close(fds[1]);
+        taking->pending++;
+        auto *notifier = new QSocketNotifier(fds[0], QSocketNotifier::Read, this);
+        auto buffer = std::make_shared<QByteArray>();
+        connect(notifier, &QSocketNotifier::activated, this, [notifier, buffer, taking, type, finish](QSocketDescriptor fd) {
+            char chunk[65536];
+            for (;;) {
+                const ssize_t n = ::read(int(fd), chunk, sizeof chunk);
+                if (n > 0) {
+                    taking->bytes += n;
+                    if (taking->bytes <= KeepBytes)
+                        buffer->append(chunk, n);
+                    continue;
+                }
+                if (n < 0 && (errno == EAGAIN || errno == EINTR))
+                    return;     // more to come
+                break;          // the end (or an error)
+            }
+            notifier->setEnabled(false);
+            ::close(int(fd));
+            notifier->deleteLater();
+            if (!taking->done && !buffer->isEmpty())
+                taking->data.insert(type, *buffer);
+            if (--taking->pending == 0)
+                finish();
+        });
+        // (an app that doesn't hand a type over: the rest is taken without it)
+        QTimer::singleShot(KeepWaitMs, notifier, [notifier, taking, finish] {
+            if (!notifier->isEnabled())
+                return;
+            notifier->setEnabled(false);
+            ::close(int(notifier->socket()));
+            notifier->deleteLater();
+            if (--taking->pending == 0)
+                finish();
+        });
+    }
+    wl_display_flush(display());
+    if (taking->pending == 0)
+        finish();
+}
+
+void Clipboard::own(const QHash<QString, QByteArray> &data)
+{
+    if (!m_device)
+        return;
+    delete m_source;
+    m_source = new ClipboardSource(m_manager->create_data_source(), data);
+    for (auto it = data.begin(); it != data.end(); ++it)
+        m_source->offer(it.key());
+    m_source->offer(OwnType);
+    m_device->set_selection(m_source->object());
 }
 
 void Clipboard::forget()
@@ -213,12 +319,11 @@ void Clipboard::setText(const QString &text)
 {
     if (!m_device || text.isEmpty())
         return;
-    delete m_source;
-    m_source = new ClipboardSource(m_manager->create_data_source(), text.toUtf8());
+    QHash<QString, QByteArray> data;
     for (const QString &t : TextTypes)
-        m_source->offer(t);
-    m_source->offer(OwnType);
-    m_device->set_selection(m_source->object());
+        data.insert(t, text.toUtf8());
+    ++m_generation;
+    own(data);
     m_text = text;
     m_secret = false;
     m_forget.stop();

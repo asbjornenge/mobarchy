@@ -54,6 +54,13 @@ The shell is already Qt Quick (ADR 0009), in Mobarchy's theme.
     selects the same way: hold a word, then drag the handles.
   - The history is kept in memory only. Copies a password manager marks as secret
     (x-kde-passwordManagerHint) aren't kept.
+  - **What is copied is kept by the shell** (2026-11-10): it takes every copy over from the
+    app it was made in, all its types (a picture too; up to 32 MB), and is who hands it to
+    the app pasting. Left with its app, as Wayland has it, a copy was gone when that app was
+    closed, and not to be had while it was frozen out of sight (ADR 0051): a paste in the
+    next app got nothing. A secret is not taken over: it stays with its password manager,
+    which takes it away again. Seen in the simulator: a text and a 3 MB picture pasted
+    after their source was gone.
   - The agent reads and sets the clipboard through mobarchy-mcp (wl-clipboard). Reading it
     is an action, not a plain read, and isn't allowed while the phone is locked.
 - squeekboard is removed from the image and the session.

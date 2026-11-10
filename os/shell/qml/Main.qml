@@ -36,7 +36,8 @@ QtObject {
         onCopyOffered: (text) => shell.copyBar.offer(text)
     }
     readonly property Keyboard keyboard: Keyboard {}
-    readonly property Clipboard clipboard: Clipboard {}
+    // (the one that keeps what is copied: every copy taken over from its app)
+    readonly property Clipboard clipboard: Clipboard { keeper: true }
     readonly property CopyBar copyBar: CopyBar { clipboard: shell.clipboard; keyboard: shell.keyboard }
     readonly property KeyboardPanel keyboardPanel: KeyboardPanel {
         keyboard: shell.keyboard
