@@ -22,7 +22,10 @@ As Android's NetworkMonitor and its data stall recovery do it:
 
 What is known is written to /run/mobarchy/connectivity.json, for the shell:
 {"internet": bool, "via": iface, "links": {iface: {"state": "validated" | "portal" | "none" |
-"unknown", "kind": "wifi" | "mobile" | "other"}}}.
+"unknown", "kind": "wifi" | "mobile" | "other"}}, "mobile_wanted": bool}. The last is for
+mobarchy-mobile-data: mobile data is up only when it is needed, as on Android. While another
+link works its data call is taken down: all that comes in over it wakes the phone through
+the modem (ZeroTier's keepalives every few seconds, on 2026-11-10), and it goes stale.
 
     connectivity           (the service: mobarchy-connectivity.service)
     connectivity status    (probe every link once and say what was found)
@@ -51,6 +54,8 @@ OVERRIDE_METRIC = 50        # the default route put in front of the others
 TIMEOUT = 4.0               # s: a name looked up, a page answered
 FAILS = 2                   # probes in a row without an answer: the link carries nothing
 TICK = 5                    # s: a round (the routes are read again when they change)
+GONE = 10                   # s: a link away no longer than this is the link it was
+CALM = 20                   # s: another link validated this long: mobile data not wanted
 REREAD = 300                # s: ... and this often anyway
 RETRY = 10                  # s: between probes of a link that didn't answer
 FRESH_USED = 60             # s: between probes of the link in use (screen on)
@@ -187,6 +192,16 @@ def choose(links: dict[str, dict]) -> tuple[str | None, bool]:
     if not working:
         return None, False
     return working[0], working[0] != ordered[0]
+
+
+def mobile_wanted(links: dict[str, dict], calm_since: float | None, at: float) -> tuple[float | None, bool]:
+    """(since when a link other than mobile has worked, whether mobile data is to be up),
+    from {iface: {"state", "kind"}}: wanted at once when no other link works, not wanted
+    when one has for CALM seconds (a Wi-Fi network at the edge of its reach comes and goes)."""
+    if not any(l["state"] == "validated" and l["kind"] != "mobile" for l in links.values()):
+        return None, True
+    since = at if calm_since is None else calm_since
+    return since, at - since < CALM
 
 
 class Recovery:
@@ -339,7 +354,10 @@ class Watch:
         self.links: dict[str, dict] = {}    # iface: metric, state, fails, probed, recovery
         self.used: str | None = None
         self.override: str | None = None
-        self.was_on = False
+        self.was_on = self.on = False
+        self.gone: dict[str, tuple[dict, float]] = {}
+        self.calm_since: float | None = None
+        self.wanted = True
         self.present: dict[str, int] = {}
         self.read = -REREAD
         # (the routes and addresses as they change: no asking for them every round)
@@ -357,6 +375,10 @@ class Watch:
         link = self.links[iface]
         result = probe_link(iface, name_servers(iface), self.urls)
         link["probed"] = now()
+        # (with the screen off the phone is on its way to sleep, Wi-Fi under the filter for it
+        # at times, ADR 0048: no answer then says nothing about the link)
+        if result == "none" and not self.on:
+            return
         if result == "none":
             link["fails"] += 1
             # (one probe lost is not a dead link: what it was until the next says so too)
@@ -372,11 +394,16 @@ class Watch:
     def due(self, iface: str, on: bool) -> bool:
         link = self.links[iface]
         age = now() - link["probed"]
+        # (with the screen off only a link not yet known is tried, now and then: come home in
+        # a pocket, Wi-Fi is found to work and mobile data let go. Nothing else: the phone is
+        # on its way to sleep, and a probe over mobile data wakes it again)
         if link["state"] == "unknown":
-            return True
+            return on or age >= FRESH_USED
+        if not on:
+            return False
         if link["fails"]:
             return age >= RETRY
-        return on and age >= (FRESH_USED if self.used in (iface, None) else FRESH_OTHER)
+        return age >= (FRESH_USED if self.used in (iface, None) else FRESH_OTHER)
 
     # --- acting ---
     def apply(self) -> None:
@@ -406,14 +433,21 @@ class Watch:
             self.used = used
         self.write()
 
+    def mobile_wanted(self) -> bool:
+        """Mobile data is to be up: unless another link has worked for a while (CALM). Up
+        beside Wi-Fi it is not used, and all that comes in over it wakes the phone."""
+        self.calm_since, wanted = mobile_wanted(self.links, self.calm_since, now())
+        return wanted
+
     def kind(self, iface: str) -> str:
         if Path(f"/sys/class/net/{iface}/wireless").exists() or Path(f"/sys/class/net/{iface}/phy80211").exists():
             return "wifi"
         return "mobile" if self.ofono and self.ofono.context_of(iface) else "other"
 
     def write(self) -> None:
-        state = {"internet": self.used is not None, "via": self.used or "",
-                 "links": {i: {"state": l["state"], "kind": self.kind(i)} for i, l in self.links.items()}}
+        self.wanted = self.mobile_wanted()
+        state = {"internet": self.used is not None, "via": self.used or "", "mobile_wanted": self.wanted,
+                 "links": {i: {"state": l["state"], "kind": l["kind"]} for i, l in self.links.items()}}
         try:
             STATE.parent.mkdir(parents=True, exist_ok=True)
             tmp = STATE.with_suffix(".tmp")
@@ -462,27 +496,34 @@ class Watch:
         return True
 
     def tick(self, routes_changed: bool) -> None:
-        on = screen_on()
+        on = self.on = screen_on()
         gap = now() - time.monotonic()
-        woke = gap - self.clock_gap > 5 or (on and not self.was_on)
+        woke = on and (gap - self.clock_gap > 5 or not self.was_on)
         self.clock_gap, self.was_on = gap, on
         if routes_changed or woke or now() - self.read >= REREAD:
             self.present, self.read = link_routes(default_routes()), now()
         present = self.present
         changed = set(present) != set(self.links)
+        # (a link gone for a moment is the same link: Wi-Fi moving to another access point of
+        # its network loses its routes for a second)
         for iface in list(self.links):
             if iface not in present:
-                del self.links[iface]
+                self.gone[iface] = (self.links.pop(iface), now())
+        self.gone = {i: g for i, g in self.gone.items() if now() - g[1] < GONE}
         for iface, metric in present.items():
-            self.links.setdefault(iface, {"state": "unknown", "fails": 0, "probed": 0.0, "recovery": Recovery()})["metric"] = metric
+            if iface not in self.links:
+                self.links[iface] = self.gone.pop(iface, (None,))[0] or {
+                    "state": "unknown", "fails": 0, "probed": 0.0, "recovery": Recovery(), "kind": self.kind(iface)}
+            self.links[iface]["metric"] = metric
         # (after a sleep, or the screen coming on: what was known is old)
         todo = [i for i in self.links if self.due(i, on) or (woke and now() - self.links[i]["probed"] >= RETRY)]
         if todo:
             with concurrent.futures.ThreadPoolExecutor(len(todo)) as pool:
                 list(pool.map(self.probe, todo))
-        if todo or changed:
+        if todo or changed or self.mobile_wanted() != self.wanted:
             self.apply()
-        self.recover()
+        if on:
+            self.recover()
 
 
 def status() -> int:

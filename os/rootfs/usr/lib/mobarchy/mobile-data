@@ -9,6 +9,8 @@ knows nothing of oFono, so this does that part:
 - the SIM's modem attaches to the packet network (ConnectionManager Powered) and its
   internet context is turned on (Active) while it is attached (oFono provisions its APN
   from mobile-broadband-provider-info);
+- only while it is wanted (ADR 0053): mobarchy-connectivity says when another link works,
+  and the context is taken down until that one doesn't;
 - when the context is up, its interface gets the address and a default route behind wifi's
   (metric 1000; wifi's is 600, so wifi is used when there is one) and its name servers go to
   systemd-resolved; when it goes down, all of that is taken away again.
@@ -19,14 +21,17 @@ modem off (Online), and the data with it. Roaming is left as oFono has it (off).
     mobile-data            (the service: mobarchy-mobile-data.service)
 """
 import ipaddress
+import json
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from gi.repository import Gio, GLib
 
 OFONO = "org.ofono"
 PROVIDERS = "/usr/share/mobile-broadband-provider-info/serviceproviders.xml"
+WANTED = Path("/run/mobarchy/connectivity.json")
 METRIC = "1000"
 RETRY_S = 15
 
@@ -68,6 +73,15 @@ def internet_apn(mcc: str, mnc: str, spn: str) -> dict:
 
 def unpack(v):
     return v.unpack() if isinstance(v, GLib.Variant) else v
+
+
+def wanted() -> bool:
+    """Mobile data is to be up (ADR 0053): what mobarchy-connectivity says; if it says
+    nothing (not running), yes."""
+    try:
+        return bool(json.loads(WANTED.read_text()).get("mobile_wanted", True))
+    except (OSError, ValueError, AttributeError):
+        return True
 
 
 class Link:
@@ -197,8 +211,13 @@ class Modem:
                 self.set(context, "org.ofono.ConnectionContext", name, GLib.Variant("s", apn[key]))
 
     def steer(self) -> None:
-        """Turn the context on while attached (again later, if the network said no)."""
-        if self.attached and self.context and not self.active:
+        """Turn the context on while attached and wanted (again later, if the network said
+        no); off when it is not wanted."""
+        if self.context and self.active and not wanted():
+            log(f"{self.path}: another link works: {self.context} taken down")
+            self.set(self.context, "org.ofono.ConnectionContext", "Active", GLib.Variant("b", False))
+            return
+        if self.attached and self.context and not self.active and wanted():
             log(f"{self.path}: activating {self.context}")
             if not self.set(self.context, "org.ofono.ConnectionContext", "Active", GLib.Variant("b", True)) \
                     and not self.retry:
@@ -293,6 +312,18 @@ def main() -> int:
                          lambda _b, _s, _p, _i, _n, params, _d: add(params.unpack()[0]), None)
     bus.signal_subscribe(OFONO, "org.ofono.Manager", "ModemRemoved", "/", None, Gio.DBusSignalFlags.NONE,
                          lambda _b, _s, _p, _i, _n, params, _d: remove(params.unpack()[0]), None)
+    # what mobarchy-connectivity says is followed (its file is put in place whole: the
+    # directory is what changes)
+    said = [wanted()]
+
+    def told(_monitor, file, _other, _event):
+        if file.get_basename() == WANTED.name and wanted() != said[0]:
+            said[0] = wanted()
+            for modem in modems.values():
+                modem.steer()
+
+    monitor = Gio.File.new_for_path(str(WANTED.parent)).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+    monitor.connect("changed", told)
     Gio.bus_watch_name_on_connection(bus, OFONO, Gio.BusNameWatcherFlags.NONE, appeared, vanished)
     loop = GLib.MainLoop()
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, 15, loop.quit)    # SIGTERM: take the links down

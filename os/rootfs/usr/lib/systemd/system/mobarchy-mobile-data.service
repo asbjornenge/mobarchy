@@ -4,6 +4,9 @@ After=ofono.service systemd-resolved.service
 Wants=ofono.service
 
 [Service]
+# (/run/mobarchy: where mobarchy-connectivity says whether mobile data is wanted, ADR 0053)
+RuntimeDirectory=mobarchy
+RuntimeDirectoryPreserve=yes
 ExecStart=/usr/lib/mobarchy/mobile-data
 Restart=on-failure
 RestartSec=5

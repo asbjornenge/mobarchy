@@ -121,3 +121,24 @@ def test_link_routes_leaves_the_override_out():
               {"family": "-4", "dev": "rmnet1", "gateway": "", "metric": c.OVERRIDE_METRIC},
               {"family": "-6", "dev": "wlan0", "gateway": "fe80::1", "metric": 1024}]
     assert c.link_routes(routes) == {"wlan0": 600, "rmnet1": 1000}
+
+
+def kinds(**states):
+    kind = {"wlan0": "wifi", "rmnet1": "mobile"}
+    return {i: {"state": s, "kind": kind[i]} for i, s in states.items()}
+
+
+def test_mobile_data_is_wanted_when_nothing_else_works():
+    assert c.mobile_wanted({}, None, 100) == (None, True)
+    assert c.mobile_wanted(kinds(rmnet1="validated"), None, 100) == (None, True)
+    assert c.mobile_wanted(kinds(wlan0="none", rmnet1="validated"), 50, 100) == (None, True)
+    assert c.mobile_wanted(kinds(wlan0="portal"), 50, 100) == (None, True)
+    assert c.mobile_wanted(kinds(wlan0="unknown"), None, 100) == (None, True)
+
+
+def test_mobile_data_is_let_go_once_wifi_has_worked_for_a_while():
+    links = kinds(wlan0="validated", rmnet1="validated")
+    assert c.mobile_wanted(links, None, 100) == (100, True)
+    assert c.mobile_wanted(links, 100, 100 + c.CALM - 1) == (100, True)
+    assert c.mobile_wanted(links, 100, 100 + c.CALM) == (100, False)
+    assert c.mobile_wanted(kinds(wlan0="validated"), 100, 500) == (100, False)
