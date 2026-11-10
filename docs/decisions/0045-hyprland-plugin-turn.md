@@ -57,14 +57,31 @@ The owner chose the second.
 
 ## The panel that takes over arrives (2026-11-10)
 
-A fold showed the other panel's first frames as they came: the app at its old size, then laid
-out again. The owner asked for a change of panel animated with intent. The plugin now lets the
-panel that takes over arrive: dark for a moment (`plugin:mobarchy:arrive_hold_ms`, 90) while
-the app lays itself out, then the picture comes forward over `arrive_ms` (320), fading in and
-growing from 90 % onto a bigger panel (opened) or settling from 108 % onto a smaller one
-(closed). Seen in the simulator with a second, virtual output taking over (on the real output:
-screen copies such as grim's don't show the plugin's last pass). Not yet seen on the phone.
+A fold showed the other panel's first frames as they came. On the phone that was a glimpse
+of what the panel showed the last time it was on, a blink, then the app at its old size, laid
+out again, and laid out once more as the shell's surfaces came back. The owner asked for a
+change of panel animated with intent. The plugin now lets the panel that takes over arrive:
 
-Still open: the dark moment is a fixed time, not "until the app has drawn at its new size";
-and the picture could come from where the old panel's was (a snapshot of it), not from dark.
+- **Black from the modeset.** Hyprland hands a modeset a buffer from the swapchain undrawn
+  (`CMonitorState::ensureBufferPresent`): the panel's picture from last time, on screen for
+  45 to 70 ms before the first frame. The plugin clears that buffer to black
+  (`monitor.preCommit`, for a monitor that hasn't drawn since it came on).
+- **Dark until all is as it should be**: the workspace that was in view, the shell's layer
+  surfaces the old panel had back on this one (by namespace: Qt loses its screens at a fold
+  and the shell makes them again some 400 ms later, taking their room from the app; only
+  those this panel had when it was last in view, as one panel has an inset the other
+  doesn't, and waiting for it was 2 s of dark at every closing), the
+  window drawn at the size it has here, all of it for 60 ms, and not before
+  `plugin:mobarchy:arrive_hold_ms` (250) from the first frame. Never longer than 2 s.
+- **Then the picture comes forward** over `arrive_ms` (320), fading in and growing from 90 %
+  onto a bigger panel (opened) or settling from 108 % onto a smaller one (closed).
 
+The plugin says how long the dark was on Hyprland's event socket (`mobarchyarrived>>MONITOR,MS`).
+On the phone: about 0.7 s opening, as long as the shell takes to bring its surfaces back.
+
+Seen in the simulator with a second, virtual output taking over (on the real output: screen
+copies such as grim's don't show the plugin's last pass), and on the phone by the owner, with
+the dark held at 2 s to tell it apart.
+
+Still open: the picture could come from where the old panel's was (a snapshot of it), not
+from dark; and the shell could keep its surfaces through a fold, which would shorten the dark.

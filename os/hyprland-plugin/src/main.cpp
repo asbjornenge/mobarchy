@@ -19,19 +19,28 @@
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/PassElement.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#include <hyprland/src/managers/EventManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
 #include <hyprland/src/desktop/Workspace.hpp>
+#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/WLSurface.hpp>
+#include <hyprland/src/desktop/view/LayerSurface.hpp>
+#include <hyprland/src/render/Renderbuffer.hpp>
+#include <hyprland/src/protocols/core/Compositor.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/state/WorkspaceState.hpp>
 #include <hyprland/src/state/WorkspacePlacementController.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <map>
 #include <numbers>
 #include <optional>
+#include <set>
 #include <string>
 
 using namespace Render;
@@ -49,18 +58,38 @@ struct Turn {
 std::map<std::string, wl_output_transform> g_before;    // transforms as they were before a reload
 std::map<std::string, Turn> g_turns;                     // monitors turning now
 struct Arrival {
-    std::chrono::steady_clock::time_point start;
-    double from = 1;        // the picture's scale as it comes forward
+    std::chrono::steady_clock::time_point asked;    // when the panel was seen to take over
+    // its first frame: a panel takes a while to come on, and nothing before that is seen
+    std::optional<std::chrono::steady_clock::time_point> first;
+    // what it is to show (known once the fold is followed), and from what scale
+    std::optional<WORKSPACEID> workspace;
+    double from = 0.9;
+    // the shell's surfaces the panel before it had (by namespace): the shell makes them again
+    // on this one, a while after it is on, and they take their room from the app
+    std::set<std::string> layers;
+    // since when all of it has been as it should, and the picture comes forward from here on:
+    // dark until then
+    std::optional<std::chrono::steady_clock::time_point> steady;
+    std::optional<std::chrono::steady_clock::time_point> forward;
 };
 std::map<std::string, Arrival> g_arrivals;               // monitors taking over now
 SP<Config::Values::CIntValue> g_arriveMs;                // how long the picture takes to come forward (ms)
-SP<Config::Values::CIntValue> g_arriveHoldMs;            // dark before it (ms)
+SP<Config::Values::CIntValue> g_arriveHoldMs;            // dark at least this long from its first frame (ms)
+std::chrono::steady_clock::time_point g_layoutChanged;   // the last change of monitors
+constexpr auto ArriveQuiet = std::chrono::milliseconds(150);   // no change of monitors for this long: settled
+constexpr auto ArriveSteady = std::chrono::milliseconds(60);   // and all as it should for this long
+constexpr auto ArriveMax   = std::chrono::milliseconds(2000);  // dark no longer than this, whatever the app does
 struct Shown {
     std::string monitor;
     WORKSPACEID workspace;
     double      area = 0;   // the monitor's size (logical px²): a bigger one after it is an opening
 };
 std::optional<Shown> g_shown;                            // in view before a reload
+std::set<std::string> g_shownLayers;                     // and the layer surfaces on it
+// the layer surfaces each monitor had when last in view: the panels differ (an inset beside
+// one's bezel, say), and a surface the panel taking over never has is not waited for
+std::map<std::string, std::set<std::string>> g_layersLast;
+std::set<std::string> g_lit;                             // monitors that drew a frame since they came on
 std::vector<CHyprSignalListener> g_listeners;
 SP<CEventLoopTimer>              g_tick;                 // asks for the turning monitors' frames
 
@@ -87,12 +116,13 @@ void tick()
         else
             ++it;
     const auto now = std::chrono::steady_clock::now();
-    for (auto it = g_arrivals.begin(); it != g_arrivals.end();)
-        if (std::chrono::duration<double, std::milli>(now - it->second.start).count()
-            > g_arriveHoldMs->value() + g_arriveMs->value() + std::chrono::duration<double, std::milli>(Tail).count())
-            it = g_arrivals.erase(it);
-        else
-            ++it;
+    for (auto it = g_arrivals.begin(); it != g_arrivals.end();) {
+        const auto& a    = it->second;
+        const bool  done = a.forward ? std::chrono::duration<double, std::milli>(now - *a.forward).count()
+                                           > g_arriveMs->value() + std::chrono::duration<double, std::milli>(Tail).count()
+                                     : now - a.asked > std::chrono::seconds(6);     // (it never drew: let go)
+        it = done ? g_arrivals.erase(it) : std::next(it);
+    }
     if (g_turns.empty() && g_arrivals.empty()) {
         g_pHyprRenderer->m_directScanoutBlocked = false;
         return;
@@ -150,13 +180,58 @@ class CTurnElement : public IPassElement {
     double m_angle, m_scale, m_alpha;
 };
 
+std::set<std::string> layersOn(PHLMONITOR mon)
+{
+    std::set<std::string> names;
+    for (const auto& level : mon->m_layerSurfaceLayers)
+        for (const auto& l : level)
+            if (l && l->m_mapped)
+                names.insert(l->m_namespace);
+    return names;
+}
+
 void remember()
 {
     g_before.clear();
     for (const auto& m : State::monitorState()->monitors())
         g_before[m->m_name] = m->m_transform;
-    if (const auto mon = Desktop::focusState()->monitor(); mon && mon->m_activeWorkspace)
-        g_shown = Shown{mon->m_name, mon->m_activeWorkspace->m_id, mon->m_size.x * mon->m_size.y};
+    if (const auto mon = Desktop::focusState()->monitor(); mon && mon->m_activeWorkspace) {
+        g_shown       = Shown{mon->m_name, mon->m_activeWorkspace->m_id, mon->m_size.x * mon->m_size.y};
+        g_shownLayers = layersOn(mon);
+        // (not of a panel still arriving: a fold is a few reloads, and its surfaces aren't back)
+        if (!g_arrivals.contains(mon->m_name))
+            g_layersLast[mon->m_name] = g_shownLayers;
+    }
+}
+
+// A panel coming on is given a black picture to start with. Hyprland hands the modeset a
+// buffer from the swapchain as it is: what the panel showed the last time it was on, there
+// until the first frame is drawn (some 50 ms on the phone: a glimpse of another time).
+void firstBuffer(PHLMONITOR mon)
+{
+    if (!mon || !mon->m_output || !mon->m_output->swapchain || g_lit.contains(mon->m_name))
+        return;
+    if (!mon->m_output->state->state().enabled)
+        return;
+    const auto buffer = mon->m_output->swapchain->next(nullptr);
+    if (!buffer)
+        return;
+    GL::g_pHyprOpenGL->makeEGLCurrent();
+    SP<IRenderbuffer> to;
+    try {
+        to = g_pHyprRenderer->getOrCreateRenderbuffer(buffer, mon->m_drmFormat);
+    } catch (std::exception&) {}
+    if (!to || !to->good()) {
+        mon->m_output->swapchain->rollback();
+        return;
+    }
+    to->bind();
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glFinish();     // (once, as a panel comes on: the modeset doesn't wait for the drawing)
+    to->unbind();
+    mon->m_output->state->setBuffer(buffer);
 }
 
 // After a reload took away the monitor in view (a fold: one panel off, the other on, in one
@@ -200,7 +275,12 @@ void follow()
     // and the panel arrives: opened onto a bigger one the picture grows into it, closed onto a
     // smaller one it settles down on it
     const double area = target->m_size.x * target->m_size.y;
-    g_arrivals[target->m_name] = {std::chrono::steady_clock::now(), area >= was ? 0.9 : 1.08};
+    auto& arrival = g_arrivals.try_emplace(target->m_name, Arrival{std::chrono::steady_clock::now()}).first->second;
+    arrival.workspace = ws->m_id;
+    arrival.layers    = g_shownLayers;
+    if (const auto last = g_layersLast.find(target->m_name); last != g_layersLast.end())
+        std::erase_if(arrival.layers, [&](const auto& name) { return !last->second.contains(name); });
+    arrival.from      = area >= was ? 0.9 : 1.08;
     g_pHyprRenderer->m_directScanoutBlocked = true;
     g_pHyprRenderer->damageMonitor(target);
     g_tick->updateTimeout(Tick);
@@ -231,8 +311,54 @@ void compare()
 // (a whole frame each time while turning)
 void pre(PHLMONITOR mon)
 {
+    // A reload is under way and this is not the monitor that was in view: the panel taking
+    // over. Dark from its very first frame, before the fold is followed (Hyprland shows it the
+    // workspace it last had first: a glimpse of home before the app, on the phone).
+    if (mon && g_shown && mon->m_name != g_shown->monitor && !g_arrivals.contains(mon->m_name)) {
+        g_arrivals[mon->m_name] = Arrival{std::chrono::steady_clock::now()};
+        g_pHyprRenderer->m_directScanoutBlocked = true;
+        g_tick->updateTimeout(Tick);
+    }
     if (mon && (g_turns.contains(mon->m_name) || g_arrivals.contains(mon->m_name)))
         mon->m_forceFullFrames = std::max(mon->m_forceFullFrames, 1);
+}
+
+// The panel taking over shows what it should, as it should: the workspace that was in view,
+// the shell's surfaces back around it, its window drawn at the size it has here (the app has
+// laid itself out again).
+bool asItShould(PHLMONITOR mon, const Arrival& a)
+{
+    if (!a.workspace || !mon->m_activeWorkspace || mon->m_activeWorkspace->m_id != *a.workspace)
+        return false;
+    if (!std::ranges::includes(layersOn(mon), a.layers))
+        return false;
+    auto window = mon->m_activeWorkspace->getLastFocusedWindow();
+    if (!window)
+        window = mon->m_activeWorkspace->getFocusCandidate();
+    if (!window)
+        return true;
+    const auto surface = window->wlSurface() ? window->wlSurface()->resource() : nullptr;
+    if (!window->m_isMapped || !surface)
+        return false;
+    const auto drawn = surface->m_current.size;
+    const auto goal  = window->sizeAnimation()->goal();
+    return std::abs(drawn.x - goal.x) < 2 && std::abs(drawn.y - goal.y) < 2;
+}
+
+// And it has been so for a moment, the monitors not changed for one either (a fold is a few
+// reloads), and the panel given time to come on.
+bool settled(PHLMONITOR mon, Arrival& a, std::chrono::steady_clock::time_point now)
+{
+    if (now - *a.first > ArriveMax)
+        return true;
+    if (!asItShould(mon, a)) {
+        a.steady.reset();
+        return false;
+    }
+    if (!a.steady)
+        a.steady = now;
+    return now - *a.steady >= ArriveSteady && now - *a.first >= std::chrono::milliseconds(g_arriveHoldMs->value())
+        && now - g_layoutChanged >= ArriveQuiet;
 }
 
 void stage(eRenderStage stage)
@@ -240,12 +366,25 @@ void stage(eRenderStage stage)
     if (stage != RENDER_LAST_MOMENT)
         return;
     const auto mon = g_pHyprRenderer->m_renderData.pMonitor.lock();
+    if (mon)
+        g_lit.insert(mon->m_name);
     if (const auto arrival = mon ? g_arrivals.find(mon->m_name) : g_arrivals.end(); arrival != g_arrivals.end()) {
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - arrival->second.start).count();
-        const double p  = std::clamp((ms - g_arriveHoldMs->value()) / std::max<int64_t>(1, g_arriveMs->value()), 0.0, 1.0);
+        auto&      a   = arrival->second;
+        const auto now = std::chrono::steady_clock::now();
+        if (!a.first)
+            a.first = now;
+        if (!a.forward && settled(mon, a, now)) {
+            a.forward = now;
+            // (on the event socket, for whoever times a fold: the monitor, and how long it was dark)
+            g_pEventManager->postEvent(SHyprIPCEvent{
+                "mobarchyarrived", std::format("{},{}", mon->m_name, std::chrono::duration_cast<std::chrono::milliseconds>(now - *a.first).count())});
+        }
+        const double p = a.forward ? std::clamp(std::chrono::duration<double, std::milli>(now - *a.forward).count()
+                                                    / std::max<int64_t>(1, g_arriveMs->value()), 0.0, 1.0)
+                                   : 0.0;
         if (p < 1) {
             const double ease = 1 - std::pow(1 - p, 3);
-            g_pHyprRenderer->m_renderPass.add(makeUnique<CTurnElement>(0, arrival->second.from + (1 - arrival->second.from) * ease, ease));
+            g_pHyprRenderer->m_renderPass.add(makeUnique<CTurnElement>(0, a.from + (1 - a.from) * ease, ease));
         }
         return;
     }
@@ -279,7 +418,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
     HyprlandAPI::addConfigValueV2(g_handle, g_duration);
     g_arriveMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:arrive_ms", "How long the picture takes to come forward on the panel that takes over (ms)", 320);
     HyprlandAPI::addConfigValueV2(g_handle, g_arriveMs);
-    g_arriveHoldMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:arrive_hold_ms", "How long that panel is dark first, while the app lays itself out (ms)", 90);
+    g_arriveHoldMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:arrive_hold_ms", "How long that panel is dark at least, from its first frame: it takes a while to come on (ms)", 250);
     HyprlandAPI::addConfigValueV2(g_handle, g_arriveHoldMs);
 
     g_tick = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { tick(); }, nullptr);
@@ -288,12 +427,18 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
     g_listeners = {
         Event::bus()->m_events.config.preReload.listen([] { remember(); }),
         Event::bus()->m_events.monitor.layoutChanged.listen([] {
+            g_layoutChanged = std::chrono::steady_clock::now();
             follow();
             compare();
         }),
         Event::bus()->m_events.config.reloaded.listen([] { compare(); }),
         Event::bus()->m_events.render.stage.listen([](eRenderStage s) { stage(s); }),
         Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) { pre(m); }),
+        Event::bus()->m_events.monitor.preCommit.listen([](PHLMONITOR m) { firstBuffer(m); }),
+        Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR m) {
+            if (m)
+                g_lit.erase(m->m_name);
+        }),
     };
 
     return {"mobarchy", "Mobarchy: the screen turns as the device does, and stays on what it showed", "Mobarchy", "0.1"};
@@ -308,5 +453,8 @@ APICALL EXPORT void PLUGIN_EXIT()
     g_turns.clear();
     g_arrivals.clear();
     g_shown.reset();
+    g_shownLayers.clear();
+    g_layersLast.clear();
+    g_lit.clear();
     g_pHyprRenderer->m_directScanoutBlocked = false;
 }
