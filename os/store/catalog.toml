@@ -213,3 +213,13 @@ kind = "package"
 package = "gnome-calendar"
 category = "productivity"
 tested = ["comet"]
+
+[[app]]
+id = "zerotier"
+kind = "package"
+package = "mobarchy-zerotier"
+name = "ZeroTier"
+summary = "Your own network between your machines: on and off, when it is needed"
+category = "utilities"
+tested = ["comet"]
+note = "Mobarchy's switch for ZeroTier (ADR 0054). Join your network once with zerotier-cli; while it is on the phone sleeps badly, so turn it off when you don't need it."

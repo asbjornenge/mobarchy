@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ZeroTier
+GenericName=Private network
+Comment=ZeroTier on and off, when it is needed
+Exec=mobarchy-zerotier
+Icon=org.mobarchy.ZeroTier
+Terminal=false
+Categories=Network;Utility;
+StartupWMClass=org.mobarchy.ZeroTier

@@ -5,7 +5,8 @@
 #   tools/repo-build --repo <dir> [--builder container|device] [--add <pkg file>]... [what...]
 #
 #   what       os/shell, os/browser, agent, os/store, os/android-services, os/android-sensors,
-#              os/android-fingerprint, os/camera,
+#              os/android-fingerprint, os/camera, os/zerotier (a store app: in the repository,
+#              not in the image),
 #              or a name in os/packages (default: all of them, except those built on a PC with
 #              their cross-build script, e.g. qt6-webengine; and none with --add alone)
 #   --builder  container: the Arch Linux ARM container under qemu-user (tools/pkg-build);
@@ -35,7 +36,7 @@ done
 [ -n "$repo" ] || { echo "usage: $0 --repo <dir> [--builder container|device] [--add <pkg>]... [what...]" >&2; exit 2; }
 # (Packages with a cross-build script are built on a PC with it, not here: Chromium.)
 [ ${#what[@]} -gt 0 ] || [ ${#adds[@]} -gt 0 ] || what=(os/shell os/browser agent os/store os/android-services
-    os/android-sensors os/android-fingerprint os/camera
+    os/android-sensors os/android-fingerprint os/camera os/zerotier
     $(cd "$repo_root/os/packages" && for d in *; do [ -x "$d/cross-build" ] || echo "$d"; done))
 mkdir -p "$repo"
 
