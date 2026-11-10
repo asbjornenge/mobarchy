@@ -16,8 +16,9 @@ Android's system suspend does it.
   sleep-ok: seconds since the epoch), a little before it is due.
 - Wi-Fi: while asleep may be, its chip filters what it wakes for, when the device says it
   can: Android's SETSUSPENDMODE (device.toml [power] wifi_suspend_mode = "android"), and an
-  APF program (wifi_apf = true; /usr/lib/mobarchy/wifi-apf): only frames for us, ARP and
-  IPv6 router/neighbour messages wake it.
+  APF program (wifi_apf = true; /usr/lib/mobarchy/wifi-apf): with the screen off only frames
+  for us, ARP and IPv6 router/neighbour messages get through; for the suspend itself a
+  stricter one, so the network doesn't wake it at all (ADR 0048).
 - /run/mobarchy/stay-awake (a developer's), or the hotspot on (others use the phone's
   internet): no sleep.
 
@@ -90,6 +91,7 @@ class Wifi:
         self.apf = apf
         self.suspended = None
         self.link = None
+        self.strict = False
 
     def set(self, suspended: bool) -> None:
         # (again after the link went down and up: a new association, or the chip restarted
@@ -111,6 +113,19 @@ class Wifi:
                 log("wifi-apf failed")
         self.suspended = suspended
         self.link = link
+        self.strict = False
+
+    def asleep(self, asleep: bool) -> None:
+        """On the way to a suspend: the filter for sleep, kept through refused tries (with the
+        screen-off one, packets keep the driver's wake lock and it never gets there). Awake
+        again, the phone needs answers (a sync, an alarm's fetch): the screen-off filter."""
+        if asleep == self.strict or not self.apf:
+            return
+        if Path("/sys/class/net/wlan0/operstate").read_text().strip() != "up":
+            return
+        if os.system(f"/usr/lib/mobarchy/wifi-apf {'asleep' if asleep else 'on'} >/dev/null"):
+            log("wifi-apf failed")
+        self.strict = asleep
 
 
 def next_wake(runtime: Path) -> int | None:
@@ -136,8 +151,12 @@ def others_need_it() -> bool:
     return os.system("systemctl is-active --quiet mobarchy-hotspot-ap") == 0
 
 
-def suspend_once(runtime: Path) -> bool:
+def suspend_once(runtime: Path, wifi: Wifi) -> bool:
     """One suspend, if the kernel agrees; True if it slept."""
+    if STAY_AWAKE.exists():
+        wifi.asleep(False)
+        return False
+    wifi.asleep(True)
     try:
         count = WAKEUP_COUNT.read_text().strip()      # (waits while a wakeup source is active)
     except OSError:
@@ -156,6 +175,7 @@ def suspend_once(runtime: Path) -> bool:
     except OSError:
         return False                                  # (a device busy: again in a moment)
     log(f"slept {time.time() - start:.0f} s, woken by {wake_irq() or 'something'}")
+    wifi.asleep(False)
     return True
 
 
@@ -190,7 +210,7 @@ def main() -> int:
         if time.monotonic() - ok_since < GRACE_AFTER_OK:
             time.sleep(0.5)
             continue
-        if suspend_once(runtime):
+        if suspend_once(runtime, wifi):
             backoff = 0.1
             time.sleep(GRACE_AFTER_PACKET if "dhdpcie" in wake_irq() else GRACE_AFTER_WAKE)
         else:

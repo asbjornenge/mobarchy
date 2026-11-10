@@ -11,7 +11,7 @@ Mobarchy's first phone, and its daily driver (with rough edges). Device code: th
 |:-:|---|---|
 | ✅ | Boot, kernel | Our own build of Google's kernel; Arch Linux ARM on the userdata partition |
 | ✅ | Displays | Both panels; rotation and fold animated |
-| ✅ | Touch | Both screens; tap to wake |
+| ✅ | Touch | Both screens; tap to wake only when not in deep sleep |
 | ✅ | GPU | Mali-G715 on Panthor (backported) and Mesa |
 | ✅ | Fold sensor, laptop mode | The phone follows the fold; half open, a laptop |
 | ✅ | Calls and SMS | In and out, with call audio; through oFono and the vendor's radio stack |
@@ -204,6 +204,7 @@ Android runs tap-to-wake in AoC: when the screen goes off, the touch bus negotia
 - Leaving the gesture mode on resume is polled: GTI's irq thread waits for the resume work, so an IRQ-driven response timed out (3 s before touch worked).
 - `syna_touch wake_gesture=1` (outer) and `goodix_brl_touch wake_gesture=1` (inner): at suspend the controller goes into its low-power gesture mode, and a single tap reports `KEY_WAKEUP`. The synaptics firmware does detect STTW; GTI's `goog_input_report_key()` drops keys, so the key goes straight to the input device.
 - The shell wakes on `KEY_WAKEUP` (generic) and shows the lock screen for a glance.
+- Only while the SoC is awake: in deep sleep the touch interrupts don't wake it (ADR 0048).
 
 ## Bluetooth
 

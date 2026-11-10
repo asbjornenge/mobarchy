@@ -52,8 +52,8 @@ Android's way, in userspace:
   choice in Frigg's settings (always, or while charging) is also a battery choice.
 - Background work (mail sync, calendars) runs while the phone is awake anyway; nothing
   wakes it on a schedule yet.
-- Asleep, the phone doesn't answer on the network at all (the chip drops the broadcasts,
-  ARP among them): to reach it over ssh, wake it, and `touch /run/mobarchy/stay-awake`.
+- Asleep, the phone doesn't answer on the network at all (since ADR 0048 the chip drops
+  everything but EAPOL): to reach it over ssh, wake it, and `touch /run/mobarchy/stay-awake`.
 - To watch: calls and messages arriving while asleep (the modem's wakeup source must hold
   until ofono and the shell have them), Bluetooth audio, and how often Wi-Fi still wakes it.
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The Wi-Fi chip's packet filter while the phone may sleep (ADR 0043): an APF program
 (Android Packet Filter, interpreted by the chip's firmware; hardware/google/apf) that
-decides which frames wake the phone. Installed with the screen off, removed with it on.
+decides which frames wake the phone. Two of them (ADR 0048): one with the screen off, for
+the moments the phone is awake anyway, and one for while it sleeps. None with the screen on.
 
-Passed (woken for):
+Screen off. Passed (woken for):
   - frames for us alone (unicast): connections, EAPOL (Wi-Fi's group rekeying), all
   - ARP (our address must stay resolvable)
   - IPv6 ICMP router advertisements and neighbour solicitations (our IPv6 addresses)
@@ -12,9 +13,14 @@ Dropped:
   - every other broadcast and multicast: mDNS, SSDP, NetBIOS, router chatter (Realtek
     RRCP), IPv6 multicast other than the above
 
+Asleep. Passed: EAPOL only (Wi-Fi's group rekeying: the link must survive). All else is
+dropped, connections, ARP and IPv6's messages too: the network doesn't wake the phone.
+
     wifi-apf caps            the chip's APF version and room
-    wifi-apf on | off        install the filter / one that passes everything
-    wifi-apf test            run the program over sample frames (Google's interpreter not
+    wifi-apf on | asleep | off
+                             install the screen-off filter / the one for sleep / one that
+                             passes everything
+    wifi-apf test            run the programs over sample frames (Google's interpreter not
                              needed: its rules, here)
 
 Through nl80211's vendor command (Google's OUI, the APF subcommands Android's Wi-Fi HAL
@@ -99,6 +105,14 @@ def program() -> bytes:
     return a.assemble()
 
 
+def asleep_program() -> bytes:
+    a = Asm()
+    a.ld(LDH, 12)                            # the Ethernet type
+    a.jump(JEQ, "PASS", 0x888E)              # EAPOL
+    a.jump(JMP, "DROP")
+    return a.assemble()
+
+
 def run(prog: bytes, pkt: bytes) -> bool:
     """APF's semantics for the instructions used here: True if passed."""
     pc, r0 = 0, 0
@@ -131,26 +145,27 @@ def test() -> int:
     bcast, them = b"\xff" * 6, bytes.fromhex("3caabbcc063e")
     v6mc = bytes.fromhex("333300000001")
     ip6 = lambda nh, icmp: b"\x60" + b"\0" * 5 + bytes([nh, 255]) + b"\0" * 32 + bytes([icmp]) + b"\0" * 7
-    cases = [
-        ("unicast IPv4", me + them + b"\x08\x00" + b"\x45" + b"\0" * 40, True),
-        ("unicast EAPOL", me + them + b"\x88\x8e" + b"\0" * 20, True),
-        ("ARP broadcast", bcast + them + b"\x08\x06" + b"\0" * 28, True),
-        ("IPv4 broadcast (DHCP, NetBIOS)", bcast + them + b"\x08\x00" + b"\x45" + b"\0" * 40, False),
-        ("mDNS (IPv4 multicast)", bytes.fromhex("01005e0000fb") + them + b"\x08\x00" + b"\x45" + b"\0" * 40, False),
-        ("Realtek RRCP broadcast", bcast + them + b"\x88\x99" + b"\0" * 20, False),
-        ("STP (802.3 LLC)", bytes.fromhex("0180c2000000") + them + b"\x00\x26" + b"\0" * 38, False),
-        ("IPv6 router advertisement", v6mc + them + b"\x86\xdd" + ip6(58, 134), True),
-        ("IPv6 neighbour solicitation", v6mc + them + b"\x86\xdd" + ip6(58, 135), True),
-        ("IPv6 multicast UDP (mDNS)", v6mc + them + b"\x86\xdd" + ip6(17, 0), False),
-        ("unicast IPv6", me + them + b"\x86\xdd" + ip6(6, 0), True),
+    cases = [  # (the frame, passed with the screen off, passed asleep)
+        ("unicast IPv4", me + them + b"\x08\x00" + b"\x45" + b"\0" * 40, True, False),
+        ("unicast EAPOL", me + them + b"\x88\x8e" + b"\0" * 20, True, True),
+        ("ARP broadcast", bcast + them + b"\x08\x06" + b"\0" * 28, True, False),
+        ("ARP for us alone", me + them + b"\x08\x06" + b"\0" * 28, True, False),
+        ("IPv4 broadcast (DHCP, NetBIOS)", bcast + them + b"\x08\x00" + b"\x45" + b"\0" * 40, False, False),
+        ("mDNS (IPv4 multicast)", bytes.fromhex("01005e0000fb") + them + b"\x08\x00" + b"\x45" + b"\0" * 40, False, False),
+        ("Realtek RRCP broadcast", bcast + them + b"\x88\x99" + b"\0" * 20, False, False),
+        ("STP (802.3 LLC)", bytes.fromhex("0180c2000000") + them + b"\x00\x26" + b"\0" * 38, False, False),
+        ("IPv6 router advertisement", v6mc + them + b"\x86\xdd" + ip6(58, 134), True, False),
+        ("IPv6 neighbour solicitation", v6mc + them + b"\x86\xdd" + ip6(58, 135), True, False),
+        ("IPv6 multicast UDP (mDNS)", v6mc + them + b"\x86\xdd" + ip6(17, 0), False, False),
+        ("unicast IPv6", me + them + b"\x86\xdd" + ip6(6, 0), True, False),
     ]
-    prog = program()
-    print(f"program: {len(prog)} bytes: {prog.hex()}")
     bad = 0
-    for name, pkt, want in cases:
-        got = run(prog, pkt)
-        bad += got != want
-        print(f"{'ok ' if got == want else 'BAD'} {name}: {'pass' if got else 'drop'}")
+    for label, prog, column in (("screen off", program(), 2), ("asleep", asleep_program(), 3)):
+        print(f"{label}: {len(prog)} bytes: {prog.hex()}")
+        for case in cases:
+            got = run(prog, case[1])
+            bad += got != case[column]
+            print(f"{'ok ' if got == case[column] else 'BAD'} {case[0]}: {'pass' if got else 'drop'}")
     return 1 if bad else 0
 
 
@@ -242,6 +257,10 @@ def main() -> int:
     if cmd == "on":
         install(program())
         print(f"wifi-apf: filter on ({len(program())} bytes)")
+        return 0
+    if cmd == "asleep":
+        install(asleep_program())
+        print(f"wifi-apf: filter for sleep on ({len(asleep_program())} bytes)")
         return 0
     if cmd == "off":
         # (a program that jumps straight to PASS: everything wakes the phone again)
