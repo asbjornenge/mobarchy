@@ -6,6 +6,7 @@
 // followed, so a charger put in shows at once and not at the next poll.
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QObject>
 #include <QProcess>
 #include <QSocketNotifier>
@@ -21,6 +22,13 @@ class SystemStatus : public QObject
     Q_PROPERTY(bool wifiConnected READ wifiConnected NOTIFY changed)
     Q_PROPERTY(int wifiStrength READ wifiStrength NOTIFY changed)  // 0..4, -1 unknown
     Q_PROPERTY(QString wifiName READ wifiName NOTIFY changed)      // SSID
+    // What mobarchy-connectivity found by trying (ADR 0053; /run/mobarchy/connectivity.json):
+    // the kind of link the internet goes over ("wifi", "mobile", "other"; "" when none works
+    // or nothing is known), and the links that are up but carry nothing (or sit behind a
+    // portal).
+    Q_PROPERTY(QString internetVia READ internetVia NOTIFY changed)
+    Q_PROPERTY(bool wifiDead READ wifiDead NOTIFY changed)
+    Q_PROPERTY(bool mobileDead READ mobileDead NOTIFY changed)
     // Followed (every 10 s) only while active: the screen on. A read of the battery takes
     // the charger driver's wakeup source on comet, and Wi-Fi's link is asked through iw:
     // done while asleep may be, they woke the phone again.
@@ -35,6 +43,9 @@ public:
     bool wifiConnected() const { return m_wifiConnected; }
     int wifiStrength() const { return m_wifiStrength; }
     QString wifiName() const { return m_wifiName; }
+    QString internetVia() const { return m_internetVia; }
+    bool wifiDead() const { return m_wifiDead; }
+    bool mobileDead() const { return m_mobileDead; }
 
     Q_INVOKABLE void refresh();
     bool active() const { return m_active; }
@@ -49,6 +60,7 @@ private:
     static int strengthFromDbm(double dbm);
 
     void readUevents();
+    void readConnectivity();
 
     QTimer m_poll;
     QTimer m_settle;               // power_supply events come in bursts: one refresh
@@ -66,4 +78,8 @@ private:
     bool m_wifiConnected = false;
     int m_wifiStrength = 0;
     QString m_wifiName;
+    QFileSystemWatcher m_connectivity;
+    QString m_internetVia;
+    bool m_wifiDead = false;
+    bool m_mobileDead = false;
 };

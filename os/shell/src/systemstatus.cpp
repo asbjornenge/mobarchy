@@ -2,6 +2,8 @@
 
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 
 #include <linux/netlink.h>
@@ -61,6 +63,11 @@ SystemStatus::SystemStatus(QObject *parent)
             emit changed();
         }
     });
+    // (the file is put in place whole, by a rename: its directory is what changes)
+    QDir().mkpath(QStringLiteral("/run/mobarchy"));
+    m_connectivity.addPath(QStringLiteral("/run/mobarchy"));
+    connect(&m_connectivity, &QFileSystemWatcher::directoryChanged, this, &SystemStatus::readConnectivity);
+    readConnectivity();
     m_poll.setInterval(10000);
     connect(&m_poll, &QTimer::timeout, this, &SystemStatus::refresh);
     m_poll.start();
@@ -178,6 +185,31 @@ void SystemStatus::refresh()
         m_wifiStrength = strength;
         if (!connected)
             m_wifiName.clear();
+        emit changed();
+    }
+}
+
+void SystemStatus::readConnectivity()
+{
+    QString via;
+    bool wifiDead = false, mobileDead = false;
+    QFile f(QStringLiteral("/run/mobarchy/connectivity.json"));
+    if (f.open(QIODevice::ReadOnly)) {
+        const QJsonObject state = QJsonDocument::fromJson(f.readAll()).object();
+        const QJsonObject links = state.value(QLatin1String("links")).toObject();
+        via = links.value(state.value(QLatin1String("via")).toString()).toObject().value(QLatin1String("kind")).toString();
+        for (const QJsonValue &v : links) {
+            const QJsonObject link = v.toObject();
+            const QString s = link.value(QLatin1String("state")).toString();
+            const bool dead = s == u"none" || s == u"portal";
+            wifiDead |= dead && link.value(QLatin1String("kind")).toString() == u"wifi";
+            mobileDead |= dead && link.value(QLatin1String("kind")).toString() == u"mobile";
+        }
+    }
+    if (via != m_internetVia || wifiDead != m_wifiDead || mobileDead != m_mobileDead) {
+        m_internetVia = via;
+        m_wifiDead = wifiDead;
+        m_mobileDead = mobileDead;
         emit changed();
     }
 }

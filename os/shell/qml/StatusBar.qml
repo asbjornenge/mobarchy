@@ -68,10 +68,15 @@ LayerWindow {
         const bars = ["\u{F08BF}", "\u{F08BC}", "\u{F08BD}", "\u{F08BE}"][Math.min(3, Math.ceil(t.signalStrength / 25))]
         const tech = ({ nr: "5G", lte: "4G", umts: "3G", hspa: "3G", hsdpa: "3G", hsupa: "3G",
                         edge: "E", gprs: "G", gsm: "2G" })[t.technology] ?? ""
-        return bars + (t.dataActive && !system.wifiConnected && tech ? " " + tech : "")
+        // (what was found by trying, ADR 0053, where it is known: over Wi-Fi that carries
+        // nothing the internet goes over mobile; mobile data up but dead says so)
+        const over = system.internetVia !== "" ? system.internetVia === "mobile"
+                                               : t.dataActive && !system.wifiConnected
+        return bars + (over && tech ? " " + tech : "") + (t.dataActive && system.mobileDead ? " !" : "")
                + (t.registration === "roaming" ? " R" : "")
     }
     readonly property string wifiIcon: !system.wifiConnected ? "󰤮"
+        : system.wifiDead ? "\u{F092B}"      // connected, and nothing gets through
         : system.wifiStrength < 0 ? "󰤨" : ["󰤯", "󰤟", "󰤢", "󰤥", "󰤨"][system.wifiStrength]
 
     Item {

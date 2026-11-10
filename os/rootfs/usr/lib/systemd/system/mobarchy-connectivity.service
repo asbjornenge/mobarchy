@@ -1,0 +1,11 @@
+[Unit]
+Description=The internet, known to work: links probed, the working one used, dead mobile data recovered (ADR 0053)
+After=systemd-networkd.service systemd-resolved.service ofono.service mobarchy-mobile-data.service
+
+[Service]
+ExecStart=/usr/lib/mobarchy/connectivity
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

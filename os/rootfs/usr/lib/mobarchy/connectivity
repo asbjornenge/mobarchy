@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""The internet, known to work (ADR 0053): each connection is tried, the one that works is
+the one used, and mobile data that is up but dead is brought back.
+
+"Connected" is not "works". A data call can be dead at the network's end while the modem
+still calls it active (a day old, a night's sleep and many cells later: nothing got through
+until flight mode was turned on and off), and a Wi-Fi network can be one without a way out.
+As Android's NetworkMonitor and its data stall recovery do it:
+
+- every interface with a default route is a link, and is probed through itself (the socket
+  bound to the interface): a name looked up at the link's own name servers, then a small
+  page asked for that answers 204. That, and it is "validated"; another answer, and something
+  sits in between (a portal); none, and it carries nothing;
+- the link used is the validated one that the routes would prefer (lowest metric: Wi-Fi
+  before mobile, as before). If that is not the one the routes prefer, a default route
+  through it is put in front of them (metric 50) and the dead links' name servers are left
+  out, until the preferred one works again;
+- a mobile link that carries nothing is recovered in steps, each given time to show: its
+  data call taken down (mobarchy-mobile-data sets it up again), then the packet network
+  left and joined, then the radio off and on. The last only when no other link works and no
+  call is on. A ladder that didn't help is tried again later (5 min, 10, ... 30).
+
+What is known is written to /run/mobarchy/connectivity.json, for the shell:
+{"internet": bool, "via": iface, "links": {iface: {"state": "validated" | "portal" | "none" |
+"unknown", "kind": "wifi" | "mobile" | "other"}}}.
+
+    connectivity           (the service: mobarchy-connectivity.service)
+    connectivity status    (probe every link once and say what was found)
+"""
+import concurrent.futures
+import json
+import os
+import random
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+STATE = Path("/run/mobarchy/connectivity.json")
+CONFIG = Path("/etc/mobarchy/connectivity.toml")
+# (a 204 and nothing else: two of them, run by different people, so that one being away
+# is not "no internet")
+PROBES = ["http://cp.cloudflare.com/generate_204", "http://connectivitycheck.gstatic.com/generate_204"]
+FALLBACK_DNS = ["9.9.9.9", "1.1.1.1"]
+OVERRIDE_METRIC = 50        # the default route put in front of the others
+TIMEOUT = 4.0               # s: a name looked up, a page answered
+FAILS = 2                   # probes in a row without an answer: the link carries nothing
+TICK = 5                    # s: a round (the routes are read again when they change)
+REREAD = 300                # s: ... and this often anyway
+RETRY = 10                  # s: between probes of a link that didn't answer
+FRESH_USED = 60             # s: between probes of the link in use (screen on)
+FRESH_OTHER = 600           # s: ... and of the others
+OFONO = "org.ofono"
+
+
+def log(msg: str) -> None:
+    print(f"connectivity: {msg}", flush=True)
+
+
+def now() -> float:
+    """The boot clock: time asleep counts."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+# --- probing ---------------------------------------------------------------------------------
+
+def dns_query(name: str, qtype: int, ident: int) -> bytes:
+    labels = b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.rstrip(".").split("."))
+    return struct.pack(">HHHHHH", ident, 0x0100, 1, 0, 0, 0) + labels + b"\0" + struct.pack(">HH", qtype, 1)
+
+
+def dns_answers(reply: bytes, qtype: int, ident: int) -> list[str]:
+    """The addresses in a reply to dns_query (of that type; names aren't followed)."""
+    def skip_name(at: int) -> int:
+        while True:
+            n = reply[at]
+            if n == 0:
+                return at + 1
+            if n & 0xC0 == 0xC0:
+                return at + 2
+            at += 1 + n
+
+    try:
+        rid, flags, questions, answers = struct.unpack(">HHHH", reply[:8])
+        if rid != ident or not flags & 0x8000 or flags & 0x000F:
+            return []
+        at = 12
+        for _ in range(questions):
+            at = skip_name(at) + 4
+        found = []
+        for _ in range(answers):
+            at = skip_name(at)
+            rtype, _cls, _ttl, length = struct.unpack(">HHIH", reply[at:at + 10])
+            at += 10
+            data = reply[at:at + length]
+            at += length
+            if rtype == qtype == 1 and length == 4:
+                found.append(socket.inet_ntop(socket.AF_INET, data))
+            elif rtype == qtype == 28 and length == 16:
+                found.append(socket.inet_ntop(socket.AF_INET6, data))
+        return found
+    except (struct.error, IndexError):
+        return []
+
+
+def bound(family: int, kind: int, iface: str) -> socket.socket:
+    s = socket.socket(family, kind)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode() + b"\0")
+    s.settimeout(TIMEOUT)
+    return s
+
+
+def family_of(address: str) -> int:
+    return socket.AF_INET6 if ":" in address else socket.AF_INET
+
+
+def resolve(iface: str, servers: list[str], name: str) -> list[str]:
+    """The name's addresses, asked for through the interface: IPv4 ones, else IPv6 ones."""
+    for qtype in (1, 28):
+        for server in servers:
+            ident = random.getrandbits(16)
+            try:
+                with bound(family_of(server), socket.SOCK_DGRAM, iface) as s:
+                    s.sendto(dns_query(name, qtype, ident), (server, 53))
+                    found = dns_answers(s.recvfrom(1500)[0], qtype, ident)
+            except OSError:
+                continue
+            if found:
+                return found
+    return []
+
+
+def http_verdict(head: bytes) -> str:
+    """What an answer's first line says: "ok" (204), "portal" (any other answer)."""
+    parts = head.split(b"\r\n", 1)[0].split()
+    if len(parts) >= 2 and parts[0].startswith(b"HTTP/"):
+        return "ok" if parts[1] == b"204" else "portal"
+    return "fail"
+
+
+def probe(iface: str, servers: list[str], url: str) -> str:
+    """One page asked for through the interface: "ok", "portal" or "fail"."""
+    host, _, path = url.removeprefix("http://").partition("/")
+    for address in resolve(iface, servers, host)[:2]:
+        try:
+            with bound(family_of(address), socket.SOCK_STREAM, iface) as s:
+                s.connect((address, 80))
+                s.sendall(f"GET /{path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n"
+                          f"User-Agent: mobarchy-connectivity\r\n\r\n".encode())
+                head = b""
+                while b"\r\n" not in head and len(head) < 512:
+                    chunk = s.recv(512)
+                    if not chunk:
+                        break
+                    head += chunk
+        except OSError:
+            continue
+        verdict = http_verdict(head)
+        if verdict != "fail":
+            return verdict
+    return "fail"
+
+
+def verdict_of(results: list[str]) -> str:
+    """A link's state from its probes: "validated", "portal" or "none"."""
+    return "validated" if "ok" in results else "portal" if "portal" in results else "none"
+
+
+def probe_link(iface: str, servers: list[str], urls: list[str]) -> str:
+    with concurrent.futures.ThreadPoolExecutor(len(urls)) as pool:
+        return verdict_of(list(pool.map(lambda u: probe(iface, servers, u), urls)))
+
+
+# --- what is used ----------------------------------------------------------------------------
+
+def choose(links: dict[str, dict]) -> tuple[str | None, bool]:
+    """(the link to use, whether a route has to be put in front for it), from
+    {iface: {"metric": its own default route's, "state": ...}}: the validated link the
+    routes prefer; none validated, and the routes are left to themselves."""
+    ordered = sorted(links, key=lambda i: (links[i]["metric"], i))
+    working = [i for i in ordered if links[i]["state"] == "validated"]
+    if not working:
+        return None, False
+    return working[0], working[0] != ordered[0]
+
+
+class Recovery:
+    """The steps a dead mobile link is taken through, one at a time, each given a while to
+    show (WAIT); all tried, it rests (5 min, doubled to 30) and starts again."""
+    STEPS = ("context", "attach", "radio")
+    WAIT = (20, 40, 60)
+    REST, REST_MAX = 300, 1800
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.step = 0
+        self.due = 0.0
+        self.rounds = 0
+
+    def next(self, at: float, needed: bool, in_call: bool) -> str | None:
+        """The step to take now, if any. needed: no other link works."""
+        if at < self.due:
+            return None
+        if self.step < len(self.STEPS):
+            step = self.STEPS[self.step]
+            # (the radio off and on takes calls and messages away for a while: only for want
+            # of any other way out, and never under a call)
+            if step != "radio" or (needed and not in_call):
+                self.due = at + self.WAIT[self.step]
+                self.step += 1
+                return step
+        self.due = at + min(self.REST * 2 ** self.rounds, self.REST_MAX)
+        self.rounds += 1
+        self.step = 0
+        return None
+
+
+# --- the system ------------------------------------------------------------------------------
+
+def run(*cmd: str, quiet: bool = False) -> str | None:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"{' '.join(cmd)}: {e}")
+        return None
+    if r.returncode != 0:
+        if not quiet:
+            log(f"{' '.join(cmd)}: {r.stderr.strip()}")
+        return None
+    return r.stdout
+
+
+def default_routes() -> list[dict]:
+    routes = []
+    for family in ("-4", "-6"):
+        try:
+            for r in json.loads(run("ip", "-j", family, "route", "show", "default") or "[]"):
+                routes.append({"family": family, "dev": r.get("dev", ""), "gateway": r.get("gateway", ""),
+                               "metric": int(r.get("metric", 0))})
+        except (json.JSONDecodeError, ValueError):
+            pass
+    return [r for r in routes if r["dev"]]
+
+
+def link_routes(routes: list[dict]) -> dict[str, int]:
+    """{iface: its own best default route's metric}, the override left out."""
+    links: dict[str, int] = {}
+    for r in routes:
+        if r["metric"] != OVERRIDE_METRIC:
+            links[r["dev"]] = min(links.get(r["dev"], r["metric"]), r["metric"])
+    return links
+
+
+def name_servers(iface: str) -> list[str]:
+    out = run("resolvectl", "dns", iface, quiet=True) or ""
+    servers = [s.split("%")[0].split("#")[0] for s in out.partition("):")[2].split()]
+    return servers or FALLBACK_DNS
+
+
+def screen_on() -> bool:
+    for f in Path("/run/user").glob("[0-9]*/mobarchy/display"):
+        try:
+            return f.read_text().strip() == "on"
+        except OSError:
+            pass
+    return False
+
+
+def stay_awake(seconds: int) -> None:
+    try:
+        with open("/sys/power/wake_lock", "w") as f:
+            f.write(f"mobarchy-connectivity {seconds * 1_000_000_000}\n")
+    except OSError:
+        pass
+
+
+def probes() -> list[str]:
+    try:
+        urls = tomllib.load(open(CONFIG, "rb")).get("probes", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        urls = []
+    return [u for u in urls if isinstance(u, str) and u.startswith("http://")] or PROBES
+
+
+class Ofono:
+    """The modem behind a mobile link, and the steps of its recovery."""
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.Gio, self.GLib = Gio, GLib
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM)
+
+    def call(self, path: str, iface: str, method: str, args=None, sig: str | None = None):
+        try:
+            return self.bus.call_sync(OFONO, path, iface, method, self.GLib.Variant(sig, args) if sig else None,
+                                      None, self.Gio.DBusCallFlags.NONE, 30000, None).unpack()
+        except self.GLib.Error:
+            return None
+
+    def set(self, path: str, iface: str, name: str, value: bool) -> bool:
+        return self.call(path, iface, "SetProperty", (name, self.GLib.Variant("b", value)), "(sv)") is not None
+
+    def context_of(self, iface: str) -> tuple[str, str] | None:
+        """(the modem, its context) whose data call is on the interface."""
+        for modem, _ in (self.call("/", "org.ofono.Manager", "GetModems") or [[]])[0]:
+            for context, p in (self.call(modem, "org.ofono.ConnectionManager", "GetContexts") or [[]])[0]:
+                for key in ("Settings", "IPv6.Settings"):
+                    if p.get("Active") and (p.get(key) or {}).get("Interface") == iface:
+                        return modem, context
+        return None
+
+    def in_call(self, modem: str) -> bool:
+        r = self.call(modem, "org.ofono.VoiceCallManager", "GetCalls")
+        return r is None or bool(r[0])      # (not known: as if there were one)
+
+    def recover(self, step: str, modem: str, context: str) -> None:
+        if step == "context":
+            self.set(context, "org.ofono.ConnectionContext", "Active", False)
+        elif step == "attach":
+            self.set(modem, "org.ofono.ConnectionManager", "Powered", False)
+            time.sleep(3)
+            self.set(modem, "org.ofono.ConnectionManager", "Powered", True)
+        elif step == "radio":
+            self.set(modem, "org.ofono.Modem", "Online", False)
+            time.sleep(3)
+            self.set(modem, "org.ofono.Modem", "Online", True)
+
+
+class Watch:
+    def __init__(self):
+        self.urls = probes()
+        self.links: dict[str, dict] = {}    # iface: metric, state, fails, probed, recovery
+        self.used: str | None = None
+        self.override: str | None = None
+        self.was_on = False
+        self.present: dict[str, int] = {}
+        self.read = -REREAD
+        # (the routes and addresses as they change: no asking for them every round)
+        self.monitor = subprocess.Popen(["ip", "monitor", "route", "address"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+        self.clock_gap = now() - time.monotonic()
+        try:
+            self.ofono: Ofono | None = Ofono()
+        except Exception as e:      # (no bus, no PyGObject: no mobile recovery)
+            log(f"oFono not reachable: {e}")
+            self.ofono = None
+
+    # --- probing ---
+    def probe(self, iface: str) -> None:
+        link = self.links[iface]
+        result = probe_link(iface, name_servers(iface), self.urls)
+        link["probed"] = now()
+        if result == "none":
+            link["fails"] += 1
+            # (one probe lost is not a dead link: what it was until the next says so too)
+            if link["fails"] < FAILS and link["state"] != "unknown":
+                return
+        else:
+            link["fails"] = 0
+            link["recovery"].reset()
+        if result != link["state"]:
+            log(f"{iface}: {result}")
+            link["state"] = result
+
+    def due(self, iface: str, on: bool) -> bool:
+        link = self.links[iface]
+        age = now() - link["probed"]
+        if link["state"] == "unknown":
+            return True
+        if link["fails"]:
+            return age >= RETRY
+        return on and age >= (FRESH_USED if self.used in (iface, None) else FRESH_OTHER)
+
+    # --- acting ---
+    def apply(self) -> None:
+        states = {i: {"metric": l["metric"], "state": l["state"]} for i, l in self.links.items()}
+        used, in_front = choose(states)
+        routes = default_routes()
+        want = used if in_front else None
+        for r in routes:
+            if r["metric"] == OVERRIDE_METRIC and r["dev"] != want:
+                run("ip", r["family"], "route", "del", "default", "dev", r["dev"], "metric", str(OVERRIDE_METRIC), quiet=True)
+        if want:
+            for r in routes:
+                if r["dev"] == want and r["metric"] != OVERRIDE_METRIC:
+                    via = ["via", r["gateway"]] if r["gateway"] else []
+                    run("ip", r["family"], "route", "replace", "default", *via, "dev", want, "metric", str(OVERRIDE_METRIC))
+        # the name servers of links that carry nothing are not asked while another works
+        for iface, link in self.links.items():
+            run("resolvectl", "default-route", iface, "false" if used and link["state"] == "none" else "true", quiet=True)
+        if want != self.override:
+            log(f"{want}: put in front of the routes" if want else "the routes as they are")
+            self.override = want
+        if used != self.used:
+            log(f"using {used}" if used else "no link works")
+            # (ZeroTier's paths belong to the link before: finding new ones by itself took minutes)
+            if used and self.used and run("systemctl", "is-active", "--quiet", "zerotier-one", quiet=True) is not None:
+                subprocess.run(["systemctl", "restart", "--no-block", "zerotier-one"])
+            self.used = used
+        self.write()
+
+    def kind(self, iface: str) -> str:
+        if Path(f"/sys/class/net/{iface}/wireless").exists() or Path(f"/sys/class/net/{iface}/phy80211").exists():
+            return "wifi"
+        return "mobile" if self.ofono and self.ofono.context_of(iface) else "other"
+
+    def write(self) -> None:
+        state = {"internet": self.used is not None, "via": self.used or "",
+                 "links": {i: {"state": l["state"], "kind": self.kind(i)} for i, l in self.links.items()}}
+        try:
+            STATE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = STATE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(state) + "\n")
+            os.chmod(tmp, 0o644)
+            tmp.replace(STATE)
+        except OSError as e:
+            log(f"{STATE}: {e}")
+
+    def recover(self) -> None:
+        if not self.ofono:
+            return
+        for iface, link in self.links.items():
+            if link["state"] != "none" or link["fails"] < FAILS:
+                continue
+            found = self.ofono.context_of(iface)
+            if not found:
+                continue
+            modem, context = found
+            step = link["recovery"].next(now(), needed=self.used is None, in_call=self.ofono.in_call(modem))
+            if step:
+                log(f"{iface} carries nothing: {step} (step {link['recovery'].step} of {len(Recovery.STEPS)})")
+                stay_awake(45)
+                self.ofono.recover(step, modem, context)
+
+    def close(self) -> None:
+        """What was put in the way taken out again: the routes and name servers as they come."""
+        self.monitor.terminate()
+        for r in default_routes():
+            if r["metric"] == OVERRIDE_METRIC:
+                run("ip", r["family"], "route", "del", "default", "dev", r["dev"], "metric", str(OVERRIDE_METRIC), quiet=True)
+        for iface in self.links:
+            run("resolvectl", "default-route", iface, "true", quiet=True)
+        STATE.unlink(missing_ok=True)
+
+    # --- the round ---
+    def wait(self) -> bool:
+        """A round's wait; whether the routes changed in it."""
+        fd = self.monitor.stdout.fileno()
+        if not select.select([fd], [], [], TICK)[0]:
+            return False
+        time.sleep(1)       # (a change is many lines: all of them, then once)
+        while select.select([fd], [], [], 0)[0]:
+            if not os.read(fd, 65536):
+                raise SystemExit("ip monitor ended")
+        return True
+
+    def tick(self, routes_changed: bool) -> None:
+        on = screen_on()
+        gap = now() - time.monotonic()
+        woke = gap - self.clock_gap > 5 or (on and not self.was_on)
+        self.clock_gap, self.was_on = gap, on
+        if routes_changed or woke or now() - self.read >= REREAD:
+            self.present, self.read = link_routes(default_routes()), now()
+        present = self.present
+        changed = set(present) != set(self.links)
+        for iface in list(self.links):
+            if iface not in present:
+                del self.links[iface]
+        for iface, metric in present.items():
+            self.links.setdefault(iface, {"state": "unknown", "fails": 0, "probed": 0.0, "recovery": Recovery()})["metric"] = metric
+        # (after a sleep, or the screen coming on: what was known is old)
+        todo = [i for i in self.links if self.due(i, on) or (woke and now() - self.links[i]["probed"] >= RETRY)]
+        if todo:
+            with concurrent.futures.ThreadPoolExecutor(len(todo)) as pool:
+                list(pool.map(self.probe, todo))
+        if todo or changed:
+            self.apply()
+        self.recover()
+
+
+def status() -> int:
+    links = link_routes(default_routes())
+    for iface, metric in sorted(links.items(), key=lambda kv: kv[1]):
+        print(f"{iface} (metric {metric}): {probe_link(iface, name_servers(iface), probes())}")
+    if not links:
+        print("no link has a default route")
+    return 0
+
+
+def main() -> int:
+    if sys.argv[1:] == ["status"]:
+        return status()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    watch = Watch()
+    changed = True
+    try:
+        while True:
+            try:
+                watch.tick(changed)
+            except Exception as e:      # (a round lost, not the service)
+                log(f"{type(e).__name__}: {e}")
+            changed = watch.wait()
+    finally:
+        watch.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
