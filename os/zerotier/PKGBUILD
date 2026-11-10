@@ -24,5 +24,6 @@ build() {
 
 package() {
     DESTDIR="$pkgdir" cmake --install build
+    install -dm750 "$pkgdir/etc/sudoers.d"     # (as sudo has it)
     install -Dm440 "$startdir/zz-mobarchy-zerotier" -t "$pkgdir/etc/sudoers.d"
 }
