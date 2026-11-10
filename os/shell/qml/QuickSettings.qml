@@ -45,6 +45,7 @@ Sheet {
                           // 4: hotspot, 5: settings
     // sharing the internet over Wi-Fi (ADR 0039): followed while the panel is open
     readonly property Hotspot hotspot: Hotspot { watching: quick.shown }
+    readonly property ZeroTier zerotier: ZeroTier { watching: quick.shown }
     property bool renamingHotspot: false
     function startRenamingHotspot() {
         renamingHotspot = true
@@ -639,6 +640,19 @@ Sheet {
                                 chevron: true
                                 supported: quick.rfkill.hasBluetooth || quick.bluetooth.available
                                 onClicked: quick.showBluetooth()
+                            }
+                            Tile {
+                                // (only where ZeroTier is installed, ADR 0054: on when needed,
+                                // its keepalives wake a sleeping phone)
+                                visible: quick.zerotier.available
+                                icon: "\u{F0582}"
+                                label: qsTr("ZeroTier")
+                                detail: quick.zerotier.busy ? qsTr("…")
+                                      : quick.zerotier.error !== "" ? quick.zerotier.error
+                                      : !quick.zerotier.on ? qsTr("Off")
+                                      : quick.zerotier.network || qsTr("On")
+                                active: quick.zerotier.on
+                                onClicked: quick.zerotier.setOn(!quick.zerotier.on)
                             }
                         }
 
