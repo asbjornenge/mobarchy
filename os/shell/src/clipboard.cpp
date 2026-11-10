@@ -154,6 +154,14 @@ void Clipboard::takeOver(ClipboardOffer *offer)
         // (another copy since, or more than is kept: left with its app)
         if (generation != m_generation || taking->data.isEmpty() || taking->bytes > KeepBytes)
             return;
+        // (its text, known from here: the shell's own offer that follows ends the reading of
+        // the app's)
+        for (const QString &t : TextTypes) {
+            if (const QByteArray text = taking->data.value(t); !text.isEmpty() && text.size() <= MaxBytes) {
+                received(QString::fromUtf8(text), true);
+                break;
+            }
+        }
         own(taking->data);
     };
     for (const QString &type : std::as_const(types)) {
@@ -227,14 +235,21 @@ void Clipboard::forget()
 
 void Clipboard::onPrimarySelection(ClipboardOffer *offer)
 {
-    read(offer, m_readingPrimary, [this](const QString &text, bool keep) {
-        if (!keep || text == m_selected)    // a secret is not offered for copying
+    // The selection there was when the shell started is old news (none there is told too,
+    // as no offer: what comes after that is new). The same text selected again is a new
+    // selection: said again.
+    const bool atStart = !m_primarySeen;
+    m_primarySeen = true;
+    if (!offer && !m_selected.isEmpty()) {      // (nothing selected any more)
+        m_selected.clear();
+        emit selectedChanged();
+    }
+    read(offer, m_readingPrimary, [this, atStart](const QString &text, bool keep) {
+        if (!keep)      // a secret is not offered for copying
             return;
         m_selected = text;
-        // the selection there was when the shell started is old news
-        if (m_primarySeen)
+        if (!atStart)
             emit selectedChanged();
-        m_primarySeen = true;
     });
 }
 

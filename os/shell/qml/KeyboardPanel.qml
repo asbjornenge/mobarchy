@@ -241,7 +241,7 @@ LayerWindow {
         }
     }
 
-    // the strip at the top: paste (hold for earlier copies), hide the keyboard. Word
+    // the strip at the top: hide the keyboard (paste is where the finger is held, ADR 0056). Word
     // suggestions come here later.
     Item {
         id: strip
@@ -318,36 +318,6 @@ LayerWindow {
                 font { family: Theme.font; pixelSize: 14 }
             }
             TapHandler { id: searchTap; onTapped: kb.searchEmoji() }
-        }
-        Rectangle {
-            id: paste
-            visible: !kb.emojiSearch && kb.mode !== "emoji" && (kb.clipboard.text !== "" || kb.clipboard.history.length > 0)
-            anchors { left: parent.left; leftMargin: kb.pad + 2; verticalCenter: parent.verticalCenter }
-            height: kb.stripHeight - 10
-            width: Math.min(kb.width * 0.7, pasteLabel.implicitWidth + 24)
-            radius: height / 2
-            color: pasteTap.pressed || kb.mode === "clipboard" ? Theme.line : Theme.panel
-            Text {
-                id: pasteLabel
-                anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-                color: Theme.fg
-                font { family: Theme.font; pixelSize: 14 }
-                // the first line, short; a secret (a password manager's) not shown
-                text: kb.mode === "clipboard" ? "󰅌  " + qsTr("Utklipp")
-                    : kb.clipboard.secret ? "󰌾  ••••••••"
-                    : "󰅌  " + (kb.clipboard.text !== "" ? kb.clipboard.text.split("\n")[0] : qsTr("Utklipp"))
-            }
-            TapHandler {
-                id: pasteTap
-                onTapped: {
-                    if (kb.mode === "clipboard") kb.mode = "letters"
-                    else if (kb.clipboard.text !== "") kb.keyboard.type(kb.clipboard.text)
-                    else kb.mode = "clipboard"
-                }
-                onLongPressed: kb.mode = "clipboard"
-            }
         }
         Text {
             anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }

@@ -20,6 +20,8 @@
 #include <hyprland/src/render/pass/PassElement.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
 #include <hyprland/src/managers/EventManager.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/devices/ITouch.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
@@ -400,6 +402,76 @@ void stage(eRenderStage stage)
     g_pHyprRenderer->m_renderPass.add(makeUnique<CTurnElement>(angle, scale));
 }
 
+// --- a finger held still on an app: said to the shell (ADR 0056) ---------------------------
+//
+// The shell's copy and paste come up where a finger is held, in every app, and the shell
+// doesn't see touches on other clients' windows. One finger, down for hold_ms without
+// moving more than a little, on a window (not on the shell's own surfaces: its keyboard's
+// keys are held too): "mobarchyhold>>MONITOR,x,y" on the event socket, in the monitor's
+// logical pixels. The touch itself goes on to the app untouched.
+struct Hold {
+    int32_t       id;
+    Vector2D      start, at;    // logical px on the monitor
+    std::string   monitor;
+};
+std::optional<Hold>          g_hold;
+std::set<int32_t>            g_fingers;
+SP<CEventLoopTimer>          g_holdTimer;
+SP<Config::Values::CIntValue> g_holdMs;
+constexpr double HoldSlop = 14;     // logical px a held finger may wander
+
+void touchDown(const ITouch::SDownEvent& e)
+{
+    g_fingers.insert(e.touchID);
+    g_hold.reset();
+    g_holdTimer->updateTimeout(std::nullopt);
+    if (g_fingers.size() != 1)
+        return;
+    auto mon = e.device && !e.device->m_boundOutput.empty() ? State::monitorState()->query().name(e.device->m_boundOutput).run() : nullptr;
+    if (!mon)
+        mon = Desktop::focusState()->monitor();
+    if (!mon)
+        return;
+    const Vector2D at = e.pos * mon->m_size;
+    g_hold = Hold{e.touchID, at, at, mon->m_name};
+    g_holdTimer->updateTimeout(std::chrono::milliseconds(std::max<int64_t>(100, g_holdMs->value())));
+}
+
+void touchMotion(const ITouch::SMotionEvent& e)
+{
+    if (!g_hold || g_hold->id != e.touchID)
+        return;
+    const auto mon = State::monitorState()->query().name(g_hold->monitor).run();
+    if (!mon)
+        return;
+    g_hold->at = e.pos * mon->m_size;
+    if (g_hold->at.distance(g_hold->start) > HoldSlop) {
+        g_hold.reset();
+        g_holdTimer->updateTimeout(std::nullopt);
+    }
+}
+
+void touchUp(int32_t id)
+{
+    g_fingers.erase(id);
+    if (g_hold && g_hold->id == id) {
+        g_hold.reset();
+        g_holdTimer->updateTimeout(std::nullopt);
+    }
+}
+
+void held()
+{
+    if (!g_hold)
+        return;
+    const Hold hold = *g_hold;
+    g_hold.reset();
+    if (!g_pInputManager->m_touchData.touchFocusWindow.lock())
+        return;
+    g_pEventManager->postEvent(SHyprIPCEvent{
+        "mobarchyhold", std::format("{},{},{}", hold.monitor, int(std::lround(hold.at.x)), int(std::lround(hold.at.y)))});
+}
+
 } // namespace
 
 APICALL EXPORT std::string PLUGIN_API_VERSION()
@@ -421,8 +493,13 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
     g_arriveHoldMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:arrive_hold_ms", "How long that panel is dark at least, from its first frame: it takes a while to come on (ms)", 250);
     HyprlandAPI::addConfigValueV2(g_handle, g_arriveHoldMs);
 
+    g_holdMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:hold_ms", "How long a finger is held still on an app before the shell is told (ms)", 450);
+    HyprlandAPI::addConfigValueV2(g_handle, g_holdMs);
+
     g_tick = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { tick(); }, nullptr);
     g_pEventLoopManager->addTimer(g_tick);
+    g_holdTimer = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { held(); }, nullptr);
+    g_pEventLoopManager->addTimer(g_holdTimer);
 
     g_listeners = {
         Event::bus()->m_events.config.preReload.listen([] { remember(); }),
@@ -435,6 +512,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
         Event::bus()->m_events.render.stage.listen([](eRenderStage s) { stage(s); }),
         Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) { pre(m); }),
         Event::bus()->m_events.monitor.preCommit.listen([](PHLMONITOR m) { firstBuffer(m); }),
+        Event::bus()->m_events.input.touch.down.listen([](const ITouch::SDownEvent& e, Event::SCallbackInfo&) { touchDown(e); }),
+        Event::bus()->m_events.input.touch.motion.listen([](const ITouch::SMotionEvent& e, Event::SCallbackInfo&) { touchMotion(e); }),
+        Event::bus()->m_events.input.touch.up.listen([](const ITouch::SUpEvent& e, Event::SCallbackInfo&) { touchUp(e.touchID); }),
+        Event::bus()->m_events.input.touch.cancel.listen([](const ITouch::SCancelEvent& e, Event::SCallbackInfo&) { touchUp(e.touchID); }),
         Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR m) {
             if (m)
                 g_lit.erase(m->m_name);
@@ -450,6 +531,10 @@ APICALL EXPORT void PLUGIN_EXIT()
     g_listeners.clear();
     g_pEventLoopManager->removeTimer(g_tick);
     g_tick.reset();
+    g_pEventLoopManager->removeTimer(g_holdTimer);
+    g_holdTimer.reset();
+    g_hold.reset();
+    g_fingers.clear();
     g_turns.clear();
     g_arrivals.clear();
     g_shown.reset();

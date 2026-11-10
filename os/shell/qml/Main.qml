@@ -33,12 +33,12 @@ QtObject {
         settings: shell.friggSettings
         keyboard: shell.keyboard
         locked: shell.lockScreen.shown
-        onCopyOffered: (text) => shell.copyBar.offer(text)
+        onCopyOffered: (text) => shell.editBubble.offer(text)
     }
     readonly property Keyboard keyboard: Keyboard {}
     // (the one that keeps what is copied: every copy taken over from its app)
     readonly property Clipboard clipboard: Clipboard { keeper: true }
-    readonly property CopyBar copyBar: CopyBar { clipboard: shell.clipboard; keyboard: shell.keyboard }
+    readonly property EditBubble editBubble: EditBubble { clipboard: shell.clipboard; keyboard: shell.keyboard; hyprland: shell.hyprland }
     readonly property KeyboardPanel keyboardPanel: KeyboardPanel {
         keyboard: shell.keyboard
         clipboard: shell.clipboard

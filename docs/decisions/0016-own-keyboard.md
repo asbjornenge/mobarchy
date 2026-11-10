@@ -47,7 +47,9 @@ The shell is already Qt Quick (ADR 0009), in Mobarchy's theme.
     English ("katt", "hjerte", "heart"), typed with the letters into a line in the strip,
     the matches beside it (data/LICENSE.unicode).
 - **The clipboard is the shell's too** (wlr-data-control): it sees every text copy, and the
-  keyboard's strip has a paste button (the latest copy; hold it for the last 20).
+  keyboard's strip has a paste button (the latest copy; hold it for the last 20). (Since
+  ADR 0056 copying and pasting are a bubble where the finger is held: the button and the
+  "Kopier" pill below are gone.)
   - **Copying:** selecting text in an app puts it in the primary selection. The shell sees
     that and offers a "Kopier" button over the bottom of the screen for a few seconds,
     in every app, without a menu of each app's own. The shell's own conversation view

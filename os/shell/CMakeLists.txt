@@ -158,7 +158,7 @@ qt_add_qml_module(mobarchy-shell
         qml/KeyboardPanel.qml
         qml/EmojiPicker.qml
         qml/LaptopKeyboard.qml
-        qml/CopyBar.qml
+        qml/EditBubble.qml
         qml/CameraApp.qml
         qml/CameraView.qml
         qml/Rotation.qml

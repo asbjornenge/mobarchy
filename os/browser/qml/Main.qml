@@ -125,6 +125,15 @@ Window {
         id: tabComponent
         WebEngineView {
             id: view
+            // Text is the shell's to copy and paste, where the finger is held (ADR 0056): in a
+            // field, and on text selected, the page's own menus stay away (the desktop's context
+            // menu, and the bar over a touch selection). On a link or a picture the menu comes.
+            onContextMenuRequested: (request) => {
+                if (request.isContentEditable || (request.selectedText !== "" && request.linkUrl.toString() === ""
+                                                  && request.mediaType === ContextMenuRequest.MediaTypeNone))
+                    request.accepted = true
+            }
+            onTouchSelectionMenuRequested: (request) => request.accepted = true
             // The bar floats over the page: a page that changed size with the bar would be
             // laid out again on every swipe that shows or hides it, and jump.
             anchors.fill: parent

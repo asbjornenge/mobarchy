@@ -27,6 +27,9 @@ signals:
     void fullscreenEvent();
     // windows opened, closed or moved, another one or workspace in front, a monitor on or off
     void windowsChanged();
+    // A finger held still on an app (Mobarchy's plugin says so, ADR 0056): the monitor, and
+    // where on it in logical pixels.
+    void held(const QString &monitor, int x, int y);
 
 private:
     QString socketPath(const QString &name) const;
