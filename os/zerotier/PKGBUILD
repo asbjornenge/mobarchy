@@ -3,7 +3,7 @@
 #   tools/repo-build os/zerotier
 pkgname=mobarchy-zerotier
 pkgver=0.1
-pkgrel=1
+pkgrel=2
 pkgdesc="ZeroTier on and off, when it is needed"
 arch=(aarch64 x86_64)
 depends=(zerotier-one qt6-base qt6-declarative qt6-wayland ttf-jetbrains-mono-nerd python sudo)
