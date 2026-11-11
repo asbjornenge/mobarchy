@@ -1,6 +1,12 @@
 #include "clipboard.h"
 
+#include <QDataStream>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QtGui/qguiapplication_platform.h>
 
 #include <fcntl.h>
@@ -107,9 +113,43 @@ void Clipboard::setup()
     emit supportedChanged();
 }
 
+namespace {
+// What the shell keeps, kept through a restart of the shell too: in the session's runtime
+// directory (memory, the owner's alone, gone with the session).
+QString keptPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/mobarchy/clipboard");
+}
+} // namespace
+
 void Clipboard::onSelection(ClipboardOffer *offer)
 {
     ++m_generation;
+    // The first word of the clipboard after a start: nothing there, and the shell had a
+    // copy when it stopped (its own restart emptied the clipboard): that copy again.
+    const bool atStart = !m_selectionSeen;
+    m_selectionSeen = true;
+    if (m_keeper && atStart && !offer) {
+        QFile kept(keptPath());
+        if (kept.open(QIODevice::ReadOnly)) {
+            QHash<QString, QByteArray> data;
+            QDataStream in(&kept);
+            in >> data;
+            if (in.status() == QDataStream::Ok && !data.isEmpty()) {
+                for (const QString &t : TextTypes) {
+                    if (const QByteArray text = data.value(t); !text.isEmpty() && text.size() <= MaxBytes) {
+                        received(QString::fromUtf8(text), true);
+                        break;
+                    }
+                }
+                own(data);
+                return;
+            }
+        }
+    }
+    // (a secret is not the shell's to keep: what was kept before it is not what is copied)
+    if (m_keeper && offer && offer->mimeTypes.contains(SecretHint))
+        QFile::remove(keptPath());
     // (emptied: a password manager clearing what it put there, or its owner gone)
     if (!offer)
         forget();
@@ -221,6 +261,16 @@ void Clipboard::own(const QHash<QString, QByteArray> &data)
         m_source->offer(it.key());
     m_source->offer(OwnType);
     m_device->set_selection(m_source->object());
+    if (m_keeper) {
+        QDir().mkpath(QFileInfo(keptPath()).path());
+        QSaveFile kept(keptPath());
+        if (kept.open(QIODevice::WriteOnly)) {
+            kept.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            QDataStream out(&kept);
+            out << data;
+            kept.commit();
+        }
+    }
 }
 
 void Clipboard::forget()

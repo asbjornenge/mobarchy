@@ -138,6 +138,7 @@ private:
     void takeOver(ClipboardOffer *offer);
     void own(const QHash<QString, QByteArray> &data);
     bool m_keeper = false;
+    bool m_selectionSeen = false;   // the clipboard has said what it holds, after a start
     int m_generation = 0;       // of the selection: a take-over still reading an older one stops
 
     DataControlManager *m_manager;
