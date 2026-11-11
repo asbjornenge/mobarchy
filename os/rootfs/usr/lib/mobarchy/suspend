@@ -154,6 +154,19 @@ def others_need_it() -> bool:
     return os.system("systemctl is-active --quiet mobarchy-hotspot-ap") == 0
 
 
+def write_once(path: Path, text: str) -> None:
+    """One write to a kernel file, and what it said (OSError). Python's own files buffer: a
+    write the kernel refused was tried again as the file was closed, and the error of the
+    first was what came back. On /sys/power/state that was a suspend aborted, a second one
+    that slept for hours, and "not slept" as the answer: nothing written of that sleep, and
+    the Wi-Fi filter for sleep left on after it (2026-11-11)."""
+    fd = os.open(path, os.O_WRONLY)
+    try:
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+
+
 class _Look(Exception):
     pass
 
@@ -210,14 +223,14 @@ def suspend_once(runtime: Path, wifi: Wifi) -> bool:
         wifi.asleep(False)
         return False
     try:
-        WAKEUP_COUNT.write_text(count)                # refused: an event since
+        write_once(WAKEUP_COUNT, count)               # refused: an event since
     except OSError:
         return False
     wake = next_wake(runtime)
     set_rtc(wake - EARLY if wake and wake - EARLY > time.time() + 5 else None)
     start = time.time()
     try:
-        STATE.write_text("mem\n")
+        write_once(STATE, "mem\n")
     except OSError:
         return False                                  # (a device busy: again in a moment)
     log(f"slept {time.time() - start:.0f} s, woken by {wake_irq() or 'something'}")

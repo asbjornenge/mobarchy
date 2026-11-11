@@ -53,3 +53,23 @@ def test_the_count_comes_when_the_source_lets_go(tmp_path):
     threading.Timer(0.8, lambda: os.write(writer, b"77\n")).start()
     assert s.wakeup_count(lambda: True, fifo, wait=5) == "77"
     os.close(writer)
+
+
+def test_a_refused_write_is_made_once(tmp_path, monkeypatch):
+    """(a buffered file tried the write again as it was closed: on /sys/power/state, a
+    second suspend)"""
+    f = tmp_path / "state"
+    f.write_text("")
+    writes = []
+
+    def refuse(fd, data):
+        writes.append(data)
+        raise OSError(16, "Device or resource busy")
+
+    monkeypatch.setattr(s.os, "write", refuse)
+    try:
+        s.write_once(f, "mem\n")
+        raised = False
+    except OSError:
+        raised = True
+    assert raised and writes == [b"mem\n"]
