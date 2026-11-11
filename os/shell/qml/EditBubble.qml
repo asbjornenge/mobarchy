@@ -29,10 +29,11 @@ LayerWindow {
     LayerShell.Window.exclusionZone: -1     // over everything, the keyboard included
     LayerShell.Window.keyboardInteractivity: LayerShell.Window.KeyboardInteractivityNone
     LayerShell.Window.margins.left: Math.max(8, Math.min(Screen.width - width - 8, at.x - width / 2))
-    // above the finger; under it when there is no room above
+    // just above the line the finger is on (the finger is on the text: half a line and a
+    // little); under it when there is no room above
     // (clear of the handles an app puts under what is selected)
-    LayerShell.Window.margins.top: at.y - height - 56 >= 36 ? at.y - height - 56
-                                   : Math.min(Screen.height - height - 8, at.y + 96)
+    LayerShell.Window.margins.top: at.y - height - 26 >= 36 ? at.y - height - 26
+                                   : Math.min(Screen.height - height - 8, at.y + 72)
 
     // where: the hold, or (none lately) over the bottom of the screen
     property point at: Qt.point(Screen.width / 2, Screen.height - 120)

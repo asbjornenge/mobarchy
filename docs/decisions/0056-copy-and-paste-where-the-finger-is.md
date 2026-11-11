@@ -36,6 +36,12 @@ desktop context menu, Qt Quick none), all different, some not made for a finger.
 - **Ctrl+C and Ctrl+V** are the apps' own, as before; what made them fail between apps was
   the clipboard dying with, or frozen in, the app copied from (fixed in ADR 0016's addition).
 
+- **A text input made by the app in front is told it is in front** (the plugin, 2026-11-11).
+  Hyprland says so only when the keyboard's focus changes; an app that makes its text input
+  after its window has the focus (a web app just started) was never told, and the input
+  method stayed off for it until the owner switched away and back: no paste in the bubble,
+  and the emoji picker's "tap a text field first" with the cursor in one.
+
 ## Consequences
 
 - Apps of other toolkits still show their own menus beside the bubble (GTK's popover).

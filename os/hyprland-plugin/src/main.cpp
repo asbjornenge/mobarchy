@@ -22,6 +22,7 @@
 #include <hyprland/src/managers/EventManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/devices/ITouch.hpp>
+#include <hyprland/src/protocols/TextInputV3.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
@@ -472,6 +473,28 @@ void held()
         "mobarchyhold", std::format("{},{},{}", hold.monitor, int(std::lround(hold.at.x)), int(std::lround(hold.at.y)))});
 }
 
+// --- a text field of the app in front is told it is in front -------------------------------
+//
+// Hyprland tells an app's text input that its window has the keyboard ("enter") when the
+// keyboard's focus changes, and the app says which field is being typed in only after
+// that. An app that makes its text input once its window already has the focus (a web app
+// just started; any app after its input method support starts late) is never told: the
+// input method stays off for it until the owner switches to another app and back. The
+// shell's keyboard was fine (it shows on a tap), but what asks "is a field active" was
+// not: the emoji picker said "tap a text field first" with the cursor blinking in one, and
+// the paste bubble didn't come. So a text input made by the app in front is told at once:
+// the focus is taken from the relay and given again, which enters every text input of the
+// app.
+void textInputMade(WP<CTextInputV3> made)
+{
+    const auto input = made.lock();
+    const auto focus = Desktop::focusState()->surface();
+    if (!input || !focus || input->client() != focus->client())
+        return;
+    g_pInputManager->m_relay.onKeyboardFocus(nullptr);
+    g_pInputManager->m_relay.onKeyboardFocus(focus);
+}
+
 } // namespace
 
 APICALL EXPORT std::string PLUGIN_API_VERSION()
@@ -512,6 +535,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
         Event::bus()->m_events.render.stage.listen([](eRenderStage s) { stage(s); }),
         Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) { pre(m); }),
         Event::bus()->m_events.monitor.preCommit.listen([](PHLMONITOR m) { firstBuffer(m); }),
+        PROTO::textInputV3->m_events.newTextInput.listen([](WP<CTextInputV3> ti) { textInputMade(ti); }),
         Event::bus()->m_events.input.touch.down.listen([](const ITouch::SDownEvent& e, Event::SCallbackInfo&) { touchDown(e); }),
         Event::bus()->m_events.input.touch.motion.listen([](const ITouch::SMotionEvent& e, Event::SCallbackInfo&) { touchMotion(e); }),
         Event::bus()->m_events.input.touch.up.listen([](const ITouch::SUpEvent& e, Event::SCallbackInfo&) { touchUp(e.touchID); }),
