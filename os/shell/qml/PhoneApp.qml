@@ -274,27 +274,23 @@ Window {
                     }
                 }
                 Text {
-                    id: recTime
                     anchors { right: parent.right; rightMargin: 24; verticalCenter: parent.verticalCenter }
                     text: win.timeText(rec.modelData.time)
                     color: Theme.muted
                     font { family: Theme.font; pixelSize: 13 }
                 }
-                TapHandler { id: recTap; onTapped: win.call(rec.modelData.number) }
-                // nobody's number yet: add it to the contacts
-                Rectangle {
-                    anchors { right: recTime.left; rightMargin: 14; verticalCenter: parent.verticalCenter }
-                    visible: rec.modelData.number !== "" && rec.name === ""
-                    width: 40; height: 40; radius: 20
-                    color: addTap.pressed ? Theme.line : Theme.panel
-                    border.color: Theme.line
-                    Text {
-                        anchors.centerIn: parent
-                        text: "\u{F0014}"
-                        color: Theme.accent
-                        font { family: Theme.font; pixelSize: 20 }
+                // a tap calls; held, a number that is nobody's yet is added to the contacts
+                // (and the call the release would make is not made)
+                property bool held: false
+                TapHandler {
+                    id: recTap
+                    onPressedChanged: if (pressed) rec.held = false
+                    onLongPressed: {
+                        rec.held = true
+                        if (rec.modelData.number !== "" && rec.name === "")
+                            win.addContact(rec.modelData.number)
                     }
-                    TapHandler { id: addTap; onTapped: win.addContact(rec.modelData.number) }
+                    onTapped: if (!rec.held) win.call(rec.modelData.number)
                 }
             }
             Text {
