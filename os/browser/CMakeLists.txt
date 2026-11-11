@@ -15,6 +15,7 @@ qt_add_qml_module(mobarchy-browser
     VERSION 1.0
     SOURCES src/onepassword.cpp src/onepassword.h src/themesource.cpp src/themesource.h
             src/webnotifier.cpp src/webnotifier.h
+            src/fileportal.cpp src/fileportal.h
     QML_FILES
         qml/Main.qml
         qml/WebApp.qml

@@ -56,6 +56,7 @@ qt_add_qml_module(mobarchy-shell
         src/sleepgate.cpp src/sleepgate.h
         src/spotify.cpp src/spotify.h
         src/proximity.cpp src/proximity.h
+        src/filechooser.cpp src/filechooser.h
         src/hotspot.cpp src/hotspot.h
         src/mmshandler.cpp src/mmshandler.h
         src/torch.cpp src/torch.h
@@ -159,6 +160,7 @@ qt_add_qml_module(mobarchy-shell
         qml/EmojiPicker.qml
         qml/LaptopKeyboard.qml
         qml/EditBubble.qml
+        qml/FilePicker.qml
         qml/CameraApp.qml
         qml/CameraView.qml
         qml/Rotation.qml

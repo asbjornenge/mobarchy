@@ -645,6 +645,9 @@ QtObject {
         polkit: shell.polkit
         haptics: shell.haptics
     }
+    // Choosing files is the shell's too, for every app (ADR 0057): the portal's file chooser
+    readonly property FileChooser fileChooser: FileChooser {}
+    readonly property FilePicker filePicker: FilePicker { chooser: shell.fileChooser }
     // The keyring's questions are the shell's, not GNOME's dialog (ADR 0047)
     readonly property KeyringPrompter keyringPrompter: KeyringPrompter { held: shell.lockScreen.shown }
     readonly property KeyringSheet keyringSheet: KeyringSheet {

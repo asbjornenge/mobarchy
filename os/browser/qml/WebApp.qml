@@ -25,6 +25,12 @@ Window {
 
     // the notifications shown now: the phone's id -> the page's notification
     property var notes: ({})
+    FilePortal {
+        id: filePortal
+        property var asking: null       // the page's request, while the chooser is up
+        onChosen: (paths) => { if (asking) asking.dialogAccept(paths); asking = null }
+        onCancelled: { if (asking) asking.dialogReject(); asking = null }
+    }
     WebNotifier {
         id: notifier
         onActivated: (id) => {
@@ -102,6 +108,18 @@ Window {
     }
     WebEngineView {
         id: view
+        // A page asking for files gets the phone's own chooser (ADR 0057), through the portal: the
+        // pictures or the folders, several at once where the page takes several. Saving, and a
+        // portal that can't be asked, are left to Qt's dialog.
+        onFileDialogRequested: (request) => {
+            if (request.mode === FileDialogRequest.FileModeSave)
+                return
+            if (!filePortal.open("", request.mode === FileDialogRequest.FileModeOpenMultiple,
+                                 request.mode === FileDialogRequest.FileModeUploadFolder, request.acceptedMimeTypes))
+                return
+            request.accepted = true
+            filePortal.asking = request
+        }
         // Text is the shell's to copy and paste, where the finger is held (ADR 0056): in a
         // field, and on text selected, the page's own menus stay away (the desktop's context
         // menu, and the bar over a touch selection). On a link or a picture the menu comes.
