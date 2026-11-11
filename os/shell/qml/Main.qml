@@ -367,12 +367,33 @@ QtObject {
     function goHome() {
         switcher.close()
         quick.close()
-        keyboard.visible = false
         talkOverlay.close()     // home is the widgets: the conversation closes
         home.showWidgets()
         if (!home.visible)
             home.show()
-        toplevels.activateOwn(home.title)
+        // The keyboard up over the app took its room from home too, out of sight: home's
+        // last picture is shown squeezed into that until home is told its size again. So
+        // the keyboard goes first, and home comes forward once it has its room back (it is
+        // told at once; a moment at most).
+        if (keyboard.visible) {
+            keyboard.visible = false
+            homeForward.restart()
+        } else {
+            toplevels.activateOwn(home.title)
+        }
+    }
+    readonly property Timer homeForward: Timer {
+        interval: 120
+        onTriggered: shell.toplevels.activateOwn(shell.home.title)
+    }
+    readonly property Connections homeRoom: Connections {
+        target: shell.home
+        function onHeightChanged() {
+            if (shell.homeForward.running) {
+                shell.homeForward.stop()
+                shell.toplevels.activateOwn(shell.home.title)
+            }
+        }
     }
 
     readonly property LockScreen lockScreen: LockScreen {
