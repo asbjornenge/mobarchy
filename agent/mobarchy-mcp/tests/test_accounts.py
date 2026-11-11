@@ -29,6 +29,7 @@ class Server:
         self.read_only = False          # (a calendar shared without changes)
         self.events = {"/cal/work/e1.ics": ("c1", EVENT.replace("&#13;", "\r"))}
         self.puts = []
+        self.card_puts = []
         self.keyring_locked = False
         outer = self
 
@@ -119,6 +120,14 @@ class Server:
 
             def do_PUT(self):
                 ics = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                if self.path.startswith("/home/book"):     # a new contact
+                    if outer.read_only:
+                        return self.reply(403)
+                    if self.headers.get("If-None-Match") == "*" and self.path in outer.cards:
+                        return self.reply(412)
+                    outer.card_puts.append((self.path, ics, self.headers.get("Content-Type")))
+                    outer.cards[self.path] = (f"c{len(outer.card_puts)}", ics)
+                    return self.reply(201, headers={"ETag": f"c{len(outer.card_puts)}"})
                 have = outer.events.get(self.path)
                 if outer.read_only:
                     return self.reply(403)
@@ -185,6 +194,43 @@ def test_add_icloud_syncs_and_strips_photos(server):
     text = (accounts.contacts_dir() / "icloud-me-icloud-com.vcf").read_text()
     assert "Per Olsen" in text and "PHOTO" not in text
     assert contacts.search("Kari")[0]["name"] == "Kari Nordmann"  # the reader sees accounts too
+
+
+def test_contact_added_to_an_account(server):
+    accounts.add_icloud("me@icloud.com", "app-pw")
+    out = accounts.add_contact("icloud-me-icloud-com", "Ola Hansen", ["+47 400 00 000"])
+    assert out["added"] == "Ola Hansen" and out["accounts"][0]["contacts"] == 3
+    [(path, vcf, kind)] = server.card_puts
+    assert path.startswith("/home/book1/") and path.endswith(".vcf") and kind.startswith("text/vcard")
+    assert "FN:Ola Hansen" in vcf and "N:Hansen;Ola;;;" in vcf and "TEL;TYPE=CELL:+47 400 00 000" in vcf
+    assert "UID:" in vcf and vcf.endswith("END:VCARD\r\n")
+    assert contacts.name_for("40000000") == "Ola Hansen"     # the phone knows who calls
+    accounts.sync()
+    assert contacts.name_for("40000000") == "Ola Hansen"
+
+
+def test_contact_needs_a_name_and_a_number_and_is_not_added_twice(server):
+    accounts.add_icloud("me@icloud.com", "app-pw")
+    for name, phones in (("", ["400"]), ("Ola", []), ("Kari Nordmann", ["400"])):
+        with pytest.raises(accounts.AccountError):
+            accounts.add_contact("icloud-me-icloud-com", name, phones)
+    with pytest.raises(accounts.AccountError):
+        accounts.add_contact("no-such-account", "Ola Hansen", ["400"])
+    assert server.card_puts == []
+
+
+def test_contact_added_to_the_phone_alone(server):
+    out = accounts.add_contact("local", "Ola Hansen", ["40000000"])
+    assert out["added"] == "Ola Hansen" and server.card_puts == []
+    assert "Ola Hansen" in contacts.path().read_text()
+    assert contacts.name_for("+4740000000") == "Ola Hansen"
+
+
+def test_an_account_that_refuses_says_so(server):
+    accounts.add_icloud("me@icloud.com", "app-pw")
+    server.read_only = True
+    with pytest.raises(accounts.AccountError, match="does not let Mobarchy add contacts"):
+        accounts.add_contact("icloud-me-icloud-com", "Ola Hansen", ["40000000"])
 
 
 def test_wrong_password_is_not_kept(server):

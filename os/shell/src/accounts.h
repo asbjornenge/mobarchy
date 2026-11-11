@@ -41,6 +41,9 @@ public:
     Q_INVOKABLE void setBook(const QString &id, const QString &url, bool enabled);
     Q_INVOKABLE void setCalendar(const QString &id, const QString &url, bool enabled);
     Q_INVOKABLE void sync();
+    // A new contact, in an account (its id) or on the phone alone ("local"): the one thing
+    // written to an account's contacts. contactAdded() when it is there.
+    Q_INVOKABLE void addContact(const QString &account, const QString &name, const QString &phone);
     Q_INVOKABLE void cancel();
 
 signals:
@@ -48,6 +51,7 @@ signals:
     void busyChanged();
     // an account was added (the app goes back to the list)
     void added();
+    void contactAdded();
 
 private:
     void run(const QString &what, const QStringList &args, const QString &input = {}, bool adds = false);
@@ -60,5 +64,6 @@ private:
     QList<QStringList> m_queue;     // (quietly's, waiting for the one running)
     QVariantList m_accounts;
     bool m_googleClient = false;
+    bool m_addingContact = false;
     QString m_busy, m_error;
 };

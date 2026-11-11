@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 
+import QtCore
 import QtQuick
 import QtMultimedia
 import Mobarchy.Shell
@@ -98,6 +99,29 @@ Window {
     }
 
     Contacts { id: contacts }
+
+    // A number in the recent calls that is nobody's yet: added to the contacts, in one of the
+    // owner's accounts or on the phone alone (ADR 0032; where is remembered for the next).
+    Accounts {
+        id: accounts
+        onContactAdded: win.adding = ""
+    }
+    Settings {
+        id: contactSettings
+        category: "phone"
+        property string saveTo: ""      // an account's id, "local", or "" (not chosen yet)
+    }
+    property string adding: ""          // the number being added ("" when none)
+    readonly property var saveTargets: accounts.accounts.filter(a => (a.books ?? []).some(b => b.enabled))
+        .map(a => ({ id: a.id, label: a.user })).concat([{ id: "local", label: qsTr("This phone only") }])
+    readonly property string saveTo: saveTargets.some(t => t.id === contactSettings.saveTo) ? contactSettings.saveTo
+                                     : saveTargets[0].id
+    function addContact(number) {
+        accounts.refresh()
+        newName.text = ""
+        adding = number
+        newName.forceActiveFocus()
+    }
 
     Item {
         anchors.fill: parent
@@ -223,7 +247,9 @@ Window {
                 id: rec
                 required property var modelData
                 readonly property bool missed: !modelData.outgoing && !modelData.answered
-                readonly property string who: contacts.nameFor(modelData.number) || modelData.number
+                // (looked up again when the contacts change: one just added shows by name)
+                readonly property string name: { contacts.all; return contacts.nameFor(modelData.number) }
+                readonly property string who: name || modelData.number
                 width: ListView.view.width; height: 60
                 color: recTap.pressed ? Theme.panel : "transparent"
                 Text {
@@ -248,12 +274,28 @@ Window {
                     }
                 }
                 Text {
+                    id: recTime
                     anchors { right: parent.right; rightMargin: 24; verticalCenter: parent.verticalCenter }
                     text: win.timeText(rec.modelData.time)
                     color: Theme.muted
                     font { family: Theme.font; pixelSize: 13 }
                 }
                 TapHandler { id: recTap; onTapped: win.call(rec.modelData.number) }
+                // nobody's number yet: add it to the contacts
+                Rectangle {
+                    anchors { right: recTime.left; rightMargin: 14; verticalCenter: parent.verticalCenter }
+                    visible: rec.modelData.number !== "" && rec.name === ""
+                    width: 40; height: 40; radius: 20
+                    color: addTap.pressed ? Theme.line : Theme.panel
+                    border.color: Theme.line
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\u{F0014}"
+                        color: Theme.accent
+                        font { family: Theme.font; pixelSize: 20 }
+                    }
+                    TapHandler { id: addTap; onTapped: win.addContact(rec.modelData.number) }
+                }
             }
             Text {
                 anchors.centerIn: parent
@@ -450,6 +492,116 @@ Window {
                 width: 78; height: 78; radius: 39; color: Theme.red
                 Text { anchors.centerIn: parent; text: "✕"; color: "white"; font.pixelSize: 30 }
                 TapHandler { onTapped: tel.hangupAll() }
+            }
+        }
+    }
+
+    // --- a new contact: the name, and where it is kept ---------------------------------------
+    Rectangle {
+        anchors.fill: parent
+        visible: win.adding !== ""
+        z: 10
+        color: Theme.bg
+        MouseArea { anchors.fill: parent }
+
+        Text {
+            anchors { left: parent.left; leftMargin: 18; top: parent.top; topMargin: 52 }
+            text: qsTr("Cancel")
+            color: Theme.muted
+            font { family: Theme.font; pixelSize: 16 }
+            TapHandler { margin: 14; onTapped: win.adding = "" }
+        }
+        Rectangle {
+            id: saveButton
+            readonly property bool ready: newName.text.trim() !== "" && accounts.busy === ""
+            anchors { right: parent.right; rightMargin: 14; top: parent.top; topMargin: 44 }
+            width: saveLabel.implicitWidth + 30; height: 38; radius: 19
+            color: ready ? Theme.accent : Theme.panel
+            Text {
+                id: saveLabel
+                anchors.centerIn: parent
+                text: accounts.busy !== "" ? accounts.busy : qsTr("Save")
+                color: saveButton.ready ? Theme.bg : Theme.muted
+                font { family: Theme.font; pixelSize: 15; bold: true }
+            }
+            TapHandler {
+                enabled: saveButton.ready
+                onTapped: {
+                    contactSettings.saveTo = win.saveTo
+                    accounts.addContact(win.saveTo, newName.text.trim(), win.adding)
+                }
+            }
+        }
+        Column {
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 20; topMargin: 120 }
+            spacing: 18
+            Text {
+                text: qsTr("New contact")
+                color: Theme.fg
+                font { family: Theme.font; pixelSize: 24; bold: true }
+            }
+            Text {
+                text: win.adding
+                color: Theme.muted
+                font { family: Theme.font; pixelSize: 18 }
+            }
+            Rectangle {
+                width: parent.width; height: 52; radius: 14
+                color: Theme.panel
+                border.color: newName.activeFocus ? Theme.accent : Theme.line
+                TextInput {
+                    id: newName
+                    anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                    verticalAlignment: TextInput.AlignVCenter
+                    inputMethodHints: Qt.ImhNoPredictiveText
+                    color: Theme.fg
+                    font { family: Theme.font; pixelSize: 18 }
+                    clip: true
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: parent.text === ""
+                        text: qsTr("Name")
+                        color: Theme.muted
+                        font: parent.font
+                    }
+                }
+            }
+            Text {
+                text: qsTr("Keep it in")
+                color: Theme.muted
+                font { family: Theme.font; pixelSize: 13 }
+            }
+            Column {
+                width: parent.width
+                spacing: 8
+                Repeater {
+                    model: win.saveTargets
+                    delegate: Rectangle {
+                        id: target
+                        required property var modelData
+                        readonly property bool on: win.saveTo === modelData.id
+                        width: parent.width; height: 48; radius: 14
+                        color: on ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16) : Theme.panel
+                        border.color: on ? Theme.accent : Theme.line
+                        Text {
+                            anchors { fill: parent; leftMargin: 14; rightMargin: 14 }
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideMiddle
+                            text: (target.modelData.id === "local" ? "\u{F011C}  " : "\u{F0004}  ") + target.modelData.label
+                            color: Theme.fg
+                            font { family: Theme.font; pixelSize: 15 }
+                        }
+                        TapHandler { onTapped: contactSettings.saveTo = target.modelData.id }
+                    }
+                }
+            }
+            Text {
+                width: parent.width
+                visible: accounts.error !== ""
+                wrapMode: Text.WordWrap
+                text: accounts.error
+                color: Theme.red
+                font { family: Theme.font; pixelSize: 14 }
             }
         }
     }

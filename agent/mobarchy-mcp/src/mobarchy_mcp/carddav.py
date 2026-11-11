@@ -161,6 +161,16 @@ class Client:
             raise CardDAVError(f"PUT {url}: HTTP {status}", status)
         return {k.lower(): v for k, v in answer.items()}.get("etag", "")
 
+    def put_card(self, url: str, vcf: str) -> str:
+        """A new contact at url (none may be there). Its etag, or "" if the server did not
+        say."""
+        answer: dict = {}
+        status, _, _ = self.request("PUT", url, vcf, headers={
+            "Content-Type": "text/vcard; charset=utf-8", "If-None-Match": "*"}, answer=answer)
+        if status not in (200, 201, 204):
+            raise CardDAVError(f"PUT {url}: HTTP {status}", status)
+        return {k.lower(): v for k, v in answer.items()}.get("etag", "")
+
     def delete(self, url: str, etag: str = "") -> None:
         try:
             self.request("DELETE", url, headers={"If-Match": etag} if etag else {})

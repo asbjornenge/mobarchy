@@ -69,3 +69,21 @@ package), fetches each account's address books into a vCard file of its own.**
   ADR 0013).
 - Calendars can come the same way (CalDAV), and two-way contacts later, if wanted.
 - Contact photos are not kept yet.
+
+## A contact the owner adds may go into an account (2026-11-11)
+
+"Read-only" above was about never changing what an account holds. The owner asked to add a
+number from the recent calls to his contacts, which are his Google accounts': kept on the
+phone alone it would be on no other device. So:
+
+- **One thing is written: a new contact the owner adds**, to the account he chooses (its
+  first address book that is on), with CardDAV's PUT of a new card (`If-None-Match: *`),
+  then that account synced so the phone holds what the account holds. Nothing an account
+  has is changed or deleted. "This phone only" (contacts.vcf) is the other choice.
+  `mobarchy-accounts add-contact <account|local> <name> --phone <number>`.
+- Google's `carddav` scope, asked for at sign-in from the start, covers it: no new sign-in.
+- The Phone app offers it on a recent call from a number that is nobody's: a name, and where
+  it is kept (remembered for the next).
+
+Tested against the tests' server (a card put, the phone knowing who calls after) and, on the
+phone alone, in the simulator. Not yet against Google or iCloud.

@@ -44,9 +44,13 @@ void Accounts::run(const QString &what, const QStringList &args, const QString &
         if (status != QProcess::NormalExit || code != 0)
             m_error = o.value(QStringLiteral("error")).toString(tr("It did not work."));
         emit busyChanged();
+        const bool contact = m_addingContact;
+        m_addingContact = false;
         if (code == 0 && status == QProcess::NormalExit) {
             if (adds)
                 emit added();
+            if (contact)
+                emit contactAdded();
             if (o.contains(QStringLiteral("accounts")))
                 take(lines.last());
             else
@@ -141,6 +145,12 @@ void Accounts::setCalendar(const QString &id, const QString &url, bool enabled)
 void Accounts::sync()
 {
     run(tr("Syncing …"), {QStringLiteral("sync")});
+}
+
+void Accounts::addContact(const QString &account, const QString &name, const QString &phone)
+{
+    m_addingContact = true;
+    run(tr("Saving …"), {QStringLiteral("add-contact"), account, name, QStringLiteral("--phone"), phone});
 }
 
 void Accounts::cancel()

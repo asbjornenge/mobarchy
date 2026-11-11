@@ -612,6 +612,56 @@ def delete_event(calendar_id: str, href: str) -> None:
         _save_cache(path, cache)
 
 
+def add_contact(account_id: str, name: str, phones: list[str], email: str = "") -> dict:
+    """A new contact, where the owner says: in an account (its first address book that is
+    on), or on the phone alone ("local": contacts.vcf). The only thing ever written to an
+    account's contacts: a person the owner adds; nothing there is changed or taken away."""
+    name = name.strip()
+    phones = [p.strip() for p in phones if p.strip()]
+    if not name:
+        raise AccountError("a contact needs a name")
+    if not phones and not email.strip():
+        raise AccountError("give a phone number or an e-mail address")
+    if account_id in ("", "local"):
+        try:
+            contacts.add(name, phones, email)
+        except contacts.ContactError as e:
+            raise AccountError(str(e)) from e
+        return {**list_accounts(), "added": name}
+    if any(contacts.fold_text(c.name) == contacts.fold_text(name) for c in contacts.load()):
+        raise AccountError(f"there is already a contact called {name!r}")
+    with locked():
+        cfg = load_config()
+        account = next((a for a in cfg["accounts"] if a["id"] == account_id), None)
+        if account is None:
+            raise AccountError(f"no account {account_id}")
+        books = sorted(url for url, b in account.get("books", {}).items() if b.get("enabled"))
+        if not books:
+            raise AccountError(f"{account['user']} has no address book turned on")
+        uid = str(uuid.uuid4())
+        parts = name.rsplit(" ", 1)
+        lines = ["BEGIN:VCARD", "VERSION:3.0", f"UID:{uid}", f"FN:{contacts.escape(name)}",
+                 f"N:{contacts.escape(parts[-1]) if len(parts) > 1 else ''};{contacts.escape(parts[0])};;;"]
+        lines += [f"TEL;TYPE=CELL:{p}" for p in phones]
+        if email.strip():
+            lines.append(f"EMAIL;TYPE=INTERNET:{email.strip()}")
+        lines += [time.strftime("REV:%Y%m%dT%H%M%SZ", time.gmtime()), "END:VCARD"]
+        try:
+            carddav.Client(auth_for(account)).put_card(
+                urllib.parse.urljoin(books[0], f"{uid}.vcf"), "\r\n".join(lines) + "\r\n")
+            # (what the account now holds, as it holds it: a server may keep the card under a
+            # name of its own)
+            _sync_account(account)
+            account["error"] = ""
+        except carddav.CardDAVError as e:
+            if e.status == 403:
+                raise AccountError(f"{account['user']} does not let Mobarchy add contacts") from e
+            raise AccountError(str(e)) from e
+        account["last_sync"] = int(time.time())
+        save_config(cfg)
+    return {**list_accounts(), "added": name}
+
+
 def _sync_account(account: dict) -> None:
     client = carddav.Client(auth_for(account))
     cache = _cache(account["id"])
@@ -679,6 +729,11 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("id")
     k.add_argument("url")
     k.add_argument("state", choices=["on", "off"])
+    ac = sub.add_parser("add-contact", help="a new contact in an account, or on the phone alone (local)")
+    ac.add_argument("id")
+    ac.add_argument("name")
+    ac.add_argument("--phone", action="append", default=[])
+    ac.add_argument("--email", default="")
     s = sub.add_parser("sync")
     s.add_argument("id", nargs="?", default="")
     a = p.parse_args(argv)
@@ -701,6 +756,8 @@ def main(argv: list[str] | None = None) -> int:
             out = set_book(a.id, a.url, a.state == "on")
         elif a.cmd == "calendar":
             out = set_calendar(a.id, a.url, a.state == "on")
+        elif a.cmd == "add-contact":
+            out = add_contact(a.id, a.name, a.phone, a.email)
         else:
             out = sync(a.id)
     except AccountError as e:
