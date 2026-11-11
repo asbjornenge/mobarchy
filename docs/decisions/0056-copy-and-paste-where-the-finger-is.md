@@ -28,6 +28,9 @@ desktop context menu, Qt Quick none), all different, some not made for a finger.
   - the clipboard is the shell's own (ADR 0016: it keeps what is copied).
 - **Pasting is the text typed into the field** through the input method, as the keyboard's
   button did: it works wherever typing does. Cutting is copying and a backspace.
+- **A touch elsewhere takes it away**: the plugin also says when a finger is lifted from an
+  app after a touch that was no hold ("mobarchytouch>>"). Without it the bubble stayed its
+  six seconds after the owner had let go of the selection or looked elsewhere.
 - **A selection made otherwise** (handles dragged, a keyboard) brings the bubble up where
   the finger was last held, or over the bottom of the screen.
 - **The keyboard's paste button and the pill are gone.** In Bifrost and its web apps the

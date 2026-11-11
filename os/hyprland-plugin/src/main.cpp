@@ -416,6 +416,7 @@ struct Hold {
     std::string   monitor;
 };
 std::optional<Hold>          g_hold;
+std::optional<int32_t>       g_heldId;      // the finger whose hold was told, until it lifts
 std::set<int32_t>            g_fingers;
 SP<CEventLoopTimer>          g_holdTimer;
 SP<Config::Values::CIntValue> g_holdMs;
@@ -424,6 +425,7 @@ constexpr double HoldSlop = 14;     // logical px a held finger may wander
 void touchDown(const ITouch::SDownEvent& e)
 {
     g_fingers.insert(e.touchID);
+    g_heldId.reset();
     g_hold.reset();
     g_holdTimer->updateTimeout(std::nullopt);
     if (g_fingers.size() != 1)
@@ -452,13 +454,22 @@ void touchMotion(const ITouch::SMotionEvent& e)
     }
 }
 
+// A finger lifted from an app that wasn't a hold: a touch somewhere, "mobarchytouch>>" (the
+// shell takes its bubble away: the owner looked elsewhere, or let go of what was selected).
 void touchUp(int32_t id)
 {
+    const bool only = g_fingers.size() == 1 && g_fingers.contains(id);
     g_fingers.erase(id);
     if (g_hold && g_hold->id == id) {
         g_hold.reset();
         g_holdTimer->updateTimeout(std::nullopt);
     }
+    if (g_heldId == id) {       // (the hold's own finger, lifted: the bubble it brought stays)
+        g_heldId.reset();
+        return;
+    }
+    if (only && g_pInputManager->m_touchData.touchFocusWindow.lock())
+        g_pEventManager->postEvent(SHyprIPCEvent{"mobarchytouch", ""});
 }
 
 void held()
@@ -469,6 +480,7 @@ void held()
     g_hold.reset();
     if (!g_pInputManager->m_touchData.touchFocusWindow.lock())
         return;
+    g_heldId = hold.id;
     g_pEventManager->postEvent(SHyprIPCEvent{
         "mobarchyhold", std::format("{},{},{}", hold.monitor, int(std::lround(hold.at.x)), int(std::lround(hold.at.y)))});
 }
@@ -558,6 +570,7 @@ APICALL EXPORT void PLUGIN_EXIT()
     g_pEventLoopManager->removeTimer(g_holdTimer);
     g_holdTimer.reset();
     g_hold.reset();
+    g_heldId.reset();
     g_fingers.clear();
     g_turns.clear();
     g_arrivals.clear();

@@ -21,6 +21,8 @@ Hyprland::Hyprland(QObject *parent)
                      || line.startsWith("movewindowv2>>") || line.startsWith("focusedmonv2>>")
                      || line.startsWith("monitoraddedv2>>") || line.startsWith("monitorremovedv2>>"))
                 emit windowsChanged();
+            else if (line.startsWith("mobarchytouch>>"))
+                emit touched();
             else if (line.startsWith("mobarchyhold>>")) {
                 const QList<QByteArray> parts = line.mid(14).split(',');
                 if (parts.size() == 3)

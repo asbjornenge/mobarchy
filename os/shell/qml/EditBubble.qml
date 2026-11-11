@@ -80,6 +80,8 @@ LayerWindow {
             bubble.text = ""
             bubble.up()
         }
+        // a touch elsewhere on the app: looked away, or let go of what was selected
+        function onTouched() { if (!bubble.copied) bubble.shown = false }
     }
     Connections {
         target: bubble.keyboard

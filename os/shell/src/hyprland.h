@@ -30,6 +30,8 @@ signals:
     // A finger held still on an app (Mobarchy's plugin says so, ADR 0056): the monitor, and
     // where on it in logical pixels.
     void held(const QString &monitor, int x, int y);
+    // A finger lifted from an app after a touch that was no hold.
+    void touched();
 
 private:
     QString socketPath(const QString &name) const;
