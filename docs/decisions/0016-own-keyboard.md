@@ -63,6 +63,12 @@ The shell is already Qt Quick (ADR 0009), in Mobarchy's theme.
     next app got nothing. A secret is not taken over: it stays with its password manager,
     which takes it away again. Seen in the simulator: a text and a 3 MB picture pasted
     after their source was gone.
+  - **What the shell offers is handed out by a thread of its own** (an event queue apart
+    from Qt's, 2026-11-11). Qt in the shell reads the clipboard, waiting, whenever one of
+    the shell's windows gets the keyboard; asked of the shell itself, the answer waited
+    behind that read: two seconds at every return to home in which the shell drew nothing
+    (home shown as it last was, at the wrong size). Before the shell kept the copies it was
+    the same whenever the app copied from was frozen.
   - The agent reads and sets the clipboard through mobarchy-mcp (wl-clipboard). Reading it
     is an action, not a plain read, and isn't allowed while the phone is locked.
 - squeekboard is removed from the image and the session.

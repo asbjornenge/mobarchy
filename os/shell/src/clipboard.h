@@ -63,22 +63,6 @@ private:
     QHash<struct ::zwlr_data_control_offer_v1 *, ClipboardOffer *> m_offers;
 };
 
-class ClipboardSource : public QtWayland::zwlr_data_control_source_v1
-{
-public:
-    ClipboardSource(struct ::zwlr_data_control_source_v1 *object, const QHash<QString, QByteArray> &data)
-        : QtWayland::zwlr_data_control_source_v1(object), m_data(data) {}
-    ~ClipboardSource() override { destroy(); }
-    bool cancelled = false;
-
-protected:
-    void zwlr_data_control_source_v1_send(const QString &mime, int32_t fd) override;
-    void zwlr_data_control_source_v1_cancelled() override { cancelled = true; }
-
-private:
-    QHash<QString, QByteArray> m_data;      // what each type offered is
-};
-
 class Clipboard : public QObject
 {
     Q_OBJECT
@@ -143,7 +127,6 @@ private:
 
     DataControlManager *m_manager;
     ClipboardDevice *m_device = nullptr;
-    ClipboardSource *m_source = nullptr;
     QPointer<QSocketNotifier> m_reading, m_readingPrimary;
     QString m_text;
     bool m_secret = false;

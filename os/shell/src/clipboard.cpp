@@ -64,13 +64,30 @@ void ClipboardDevice::zwlr_data_control_device_v1_finished()
     qWarning() << "clipboard: data control device finished";
 }
 
-void ClipboardSource::zwlr_data_control_source_v1_send(const QString &mime, int32_t fd)
+// --- what the shell offers, handed out beside the shell's own work ---------------------------
+//
+// The shell is asked for what it holds as any app is: an event, "send this type down this
+// pipe". Qt, in the shell, reads the clipboard whenever a window of the shell's gets the
+// keyboard (its text fields ask whether there is text to paste), and that read waits, with
+// everything else in the shell, until the text comes or a second has gone. Asked of the
+// shell itself, the answer was an event waiting behind that read: two seconds (two text
+// types tried) in which the shell drew nothing, at every return to home with something
+// copied (2026-11-11). So the offer is not the main thread's: it has an event queue of its
+// own, and a thread that does nothing but answer it.
+namespace {
+struct Offered {
+    QHash<QString, QByteArray> data;
+};
+
+wl_event_queue *g_offerQueue = nullptr;
+
+void offerSend(void *data, zwlr_data_control_source_v1 *, const char *mime, int32_t fd)
 {
-    // Written beside the shell's own work: the app pasting reads at its own pace, and a
-    // picture is megabytes. (QByteArray shares its data: the thread's copy costs nothing.)
-    std::thread([data = m_data.value(mime), fd] {
-        const char *p = data.constData();
-        qsizetype left = data.size();
+    // (a picture is megabytes, and the app pasting reads at its own pace: written by a
+    // thread of its own, the next question not kept waiting. QByteArray shares its data.)
+    std::thread([bytes = static_cast<Offered *>(data)->data.value(QString::fromUtf8(mime)), fd] {
+        const char *p = bytes.constData();
+        qsizetype left = bytes.size();
         while (left > 0) {
             const ssize_t n = ::write(fd, p, size_t(left));
             if (n < 0 && errno == EINTR)
@@ -83,6 +100,31 @@ void ClipboardSource::zwlr_data_control_source_v1_send(const QString &mime, int3
         ::close(fd);
     }).detach();
 }
+
+// (another copy took its place: let go of here, on the thread that answers for it)
+void offerCancelled(void *data, zwlr_data_control_source_v1 *source)
+{
+    zwlr_data_control_source_v1_destroy(source);
+    delete static_cast<Offered *>(data);
+}
+
+const zwlr_data_control_source_v1_listener OfferListener = {offerSend, offerCancelled};
+
+// The queue and its thread, made at the first offer; they live as long as the shell.
+wl_event_queue *offerQueue()
+{
+    if (g_offerQueue)
+        return g_offerQueue;
+    wl_display *dpy = display();
+    if (!dpy)
+        return nullptr;
+    g_offerQueue = wl_display_create_queue(dpy);
+    std::thread([dpy, queue = g_offerQueue] {
+        while (wl_display_dispatch_queue(dpy, queue) != -1) {}
+    }).detach();
+    return g_offerQueue;
+}
+} // namespace
 
 // --- Clipboard -----------------------------------------------------------------------------
 
@@ -100,7 +142,6 @@ Clipboard::Clipboard(QObject *parent)
 
 Clipboard::~Clipboard()
 {
-    delete m_source;
     delete m_device;
 }
 
@@ -255,12 +296,22 @@ void Clipboard::own(const QHash<QString, QByteArray> &data)
 {
     if (!m_device)
         return;
-    delete m_source;
-    m_source = new ClipboardSource(m_manager->create_data_source(), data);
+    wl_event_queue *queue = offerQueue();
+    if (!queue)
+        return;
+    // The source is made through a copy of the manager that belongs to the offers' queue:
+    // its events are that thread's from the start. (The one before is let go of when the
+    // compositor says this one took its place.)
+    auto *manager = static_cast<zwlr_data_control_manager_v1 *>(wl_proxy_create_wrapper(m_manager->object()));
+    wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(manager), queue);
+    zwlr_data_control_source_v1 *source = zwlr_data_control_manager_v1_create_data_source(manager);
+    wl_proxy_wrapper_destroy(manager);
+    zwlr_data_control_source_v1_add_listener(source, &OfferListener, new Offered{data});
     for (auto it = data.begin(); it != data.end(); ++it)
-        m_source->offer(it.key());
-    m_source->offer(OwnType);
-    m_device->set_selection(m_source->object());
+        zwlr_data_control_source_v1_offer(source, it.key().toUtf8().constData());
+    zwlr_data_control_source_v1_offer(source, OwnType.toUtf8().constData());
+    m_device->set_selection(source);
+    wl_display_flush(display());
     if (m_keeper) {
         QDir().mkpath(QFileInfo(keptPath()).path());
         QSaveFile kept(keptPath());
