@@ -43,9 +43,24 @@ pkgvar() { bash -c "source '$here/PKGBUILD'; $1"; }
 pkgver=$(pkgvar 'echo $pkgver') pkgrel=$(pkgvar 'echo $pkgrel')
 # The build's memory: capped (a Chromium build at full width ran a 60 GB PC out of memory and
 # took the desktop with it), and the jobs to fit (~4 GB each: v8's jumbo units take
-# several): MEMORY=32g JOBS=8 by default.
-memory=${MEMORY:-32g}
+# several). The cap is what the PC has free when the build starts, less 12 GB left to
+# everything else, and 32 GB at most: a fixed 32 GB on a PC with less than that free (weeks
+# up, a browser, the simulator) ran it out of memory just the same, in a minute and a half,
+# and a PC with little swap does not kill anything in time: it stops. Under 8 GB, no build.
+# MEMORY=24g and JOBS=4 say otherwise.
+if [ -z "${MEMORY:-}" ]; then
+    free_gb=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1048576 ))
+    cap_gb=$(( free_gb - 12 < 32 ? free_gb - 12 : 32 ))
+    case " ${steps[*]} " in *" build "*)
+        [ "$cap_gb" -ge 8 ] || {
+            echo "only $free_gb GB of memory free: too little to build beside what is running" >&2; exit 1; } ;;
+    esac
+    memory=${cap_gb}g
+else
+    memory=$MEMORY
+fi
 jobs=${JOBS:-$(( ${memory%g} / 4 < $(nproc) - 2 ? ${memory%g} / 4 : $(nproc) - 2 ))}
+[ "$jobs" -ge 1 ] || jobs=1
 
 # In the x86_64 host container, the work directory at the same path, and the host's gn on
 # PATH (QtWebEngine's gn step looks for it there, in a CMake run of its own).
@@ -78,6 +93,12 @@ step_sysroot() {
         --exclude='sys/*' --exclude='var/cache/pacman/pkg/*' 2>/dev/null || true
     docker rm qwe-sysroot >/dev/null
     [ -f "$sysroot/usr/lib/cmake/Qt6/qt.toolchain.cmake" ] || { echo "sysroot: no Qt" >&2; exit 1; }
+    # clang finds the target's gcc through /lib (a link to usr/lib) and names libstdc++'s
+    # headers lib/gcc/<target>/<version>/../../../../include/c++/...; ninja takes the ..s out
+    # of that as text and records include/c++/..., which is no file, so every C++ object was
+    # out of date at every build: a patch to three files rebuilt all 14 000. With this link
+    # the recorded names are files.
+    ln -sfn usr/include "$sysroot/include"
 }
 
 step_source() {
@@ -166,14 +187,21 @@ step_build() {
     # (out of memory inside the cap, the kernel kills a compiler there, not the desktop; then
     # again with half the jobs: v8's generated jumbo units take several GB each, and a few at
     # once is what runs out. ninja goes on where it stopped.)
-    local j=$jobs
+    # Chromium is built by ninjas of its own that CMake's ninja starts (one for QtWebEngineCore,
+    # one for QtPdf), with as many jobs as the PC has threads whatever CMake's was told
+    # (NINJAFLAGS is read when configuring, not here): 26 compilers of Blink's jumbo units fill
+    # any cap. They are run first here, with the jobs meant, and CMake's then finds them done.
+    local j=$jobs inner
     while true; do
+        inner=$(grep -oE "ninja -C [^ ]+ +[A-Za-z0-9_]+" "$build/build.ninja" | sort -u \
+            | sed -E "s|^ninja -C ([^ ]+) +(.+)\$|NODEJS_EXECUTABLE=/usr/sbin/node nice -n 15 ninja -j$j -C '\\1' \\2 \&\&|" | tr '\n' ' ')
         echo "build: $j jobs, $memory ($(date +%T))"
         if in_host --memory="$memory" --memory-swap="$memory" --name qwe-build \
-            "export NINJAFLAGS=-j$j; nice -n 15 cmake --build '$build' --parallel $j" > "$work/build.log" 2>&1; then
+            "$inner nice -n 15 cmake --build '$build' --parallel $j" > "$work/build.log" 2>&1; then
             return 0
         fi
-        if grep -q "Killed signal terminated program" "$work/build.log" && [ "$j" -gt 1 ]; then
+        # (gcc says "Killed signal terminated program", ninja says code=137 of clang)
+        if grep -qE "Killed signal terminated program|FAILED: \[code=137\]" "$work/build.log" && [ "$j" -gt 1 ]; then
             j=$(( j / 2 ))
             continue
         fi
