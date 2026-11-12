@@ -36,7 +36,10 @@ Item {
     readonly property real topGap: 36   // the grip
     Behavior on open { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
 
+    // on its way out (collapse): the keyboard is let go of at once, before the surface goes
+    property bool closing: false
     function openWith(how) {
+        closing = false
         picking = false
         browsing = false
         mode = chosen && !(locked && how === "text") ? how : (locked ? "live" : "text")
@@ -59,6 +62,7 @@ Item {
             talk.start()
     }
     function collapse() {
+        closing = true
         if (talk.active)
             talk.stop()
         picking = false

@@ -42,9 +42,14 @@ LayerWindow {
     LayerShell.Window.anchors: LayerShell.Window.AnchorTop | LayerShell.Window.AnchorBottom
                                | LayerShell.Window.AnchorLeft | LayerShell.Window.AnchorRight
     LayerShell.Window.exclusionZone: 0
-    // (in text: the keyboard, for a hardware one's keys, FriggView.key)
-    LayerShell.Window.keyboardInteractivity: view.keysWanted && wanted ? LayerShell.Window.KeyboardInteractivityExclusive
-                                                             : LayerShell.Window.KeyboardInteractivityNone
+    // The keyboard's focus while it is up (a hardware keyboard's keys, in text: FriggView.key),
+    // from when it comes (a layer is given the focus as it is mapped) until it starts to go.
+    // On demand, never exclusive: with an exclusive layer Hyprland gives every touch to that
+    // layer, wherever it lands. In text the on-screen keyboard's keys and the line at the
+    // bottom of the screen got none: nothing typed, and no way out (2026-11-12).
+    LayerShell.Window.keyboardInteractivity: wanted && !view.closing && !locked
+                                             ? LayerShell.Window.KeyboardInteractivityOnDemand
+                                             : LayerShell.Window.KeyboardInteractivityNone
     onActiveChanged: if (active) view.takeKeys()
 
     // "Hei Frigg" (or Frigg started from elsewhere): open, live
