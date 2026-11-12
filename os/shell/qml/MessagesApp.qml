@@ -28,6 +28,22 @@ Window {
         service: true
         onShowRequested: (number) => win.show(number)
     }
+    // A message's text as the bubble shows it: what it says, with the addresses in it as
+    // links (https://…, http://…, www.…; what ends a sentence after one is not part of it).
+    function linked(text) {
+        const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        const re = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi
+        let out = "", at = 0, m
+        while ((m = re.exec(text)) !== null) {
+            let url = m[0].replace(/[.,;:!?)\]'"]+$/, "")
+            out += esc(text.slice(at, m.index))
+            const href = /^www\./i.test(url) ? "https://" + url : url
+            out += '<a href="' + esc(href).replace(/"/g, "&quot;") + '"><u>' + esc(url) + "</u></a>"
+            at = m.index + url.length
+            re.lastIndex = at
+        }
+        return (out + esc(text.slice(at))).replace(/\n/g, "<br>")
+    }
     function show(number) {
         win.compose = ""
         win.open = number
@@ -282,15 +298,26 @@ Window {
                     Text {
                         id: bubble
                         anchors { left: parent.left; right: parent.right; margins: 12; verticalCenter: parent.verticalCenter }
-                        text: message.modelData.text
+                        // (its addresses are links: a code's or a parcel's page is a tap away)
+                        text: win.linked(message.modelData.text)
+                        textFormat: Text.StyledText
+                        linkColor: color
                         wrapMode: Text.Wrap
                         color: message.modelData.incoming ? Theme.fg : Theme.bg
                         font { family: Theme.font; pixelSize: 15 }
                     }
                     // held: the text to the clipboard (to send it again, or anywhere)
-                    MouseArea {
-                        anchors.fill: parent
-                        onPressAndHold: {
+                    // tapped on an address: that page. (Asked of the text here, not left to the
+                    // text itself: it took the touch on a link whole, and a hold there opened
+                    // the page instead of copying.)
+                    TapHandler {
+                        onTapped: (point) => {
+                            const at = bubble.mapFromItem(parent, point.position)
+                            const link = bubble.linkAt(at.x, at.y)
+                            if (link !== "")
+                                Qt.openUrlExternally(link)
+                        }
+                        onLongPressed: {
                             clipboard.setText(message.modelData.text)
                             copiedNote.restart()
                         }
