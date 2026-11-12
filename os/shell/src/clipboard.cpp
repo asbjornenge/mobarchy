@@ -188,16 +188,23 @@ void Clipboard::onSelection(ClipboardOffer *offer)
             }
         }
     }
-    // (a secret is not the shell's to keep: what was kept before it is not what is copied)
+    // (a secret is not kept through a restart: what was kept before it is not what is copied)
     if (m_keeper && offer && offer->mimeTypes.contains(SecretHint))
         QFile::remove(keptPath());
+    // (another's copy now: the secret the shell held is not the clipboard any more)
+    if (!offer || !offer->mimeTypes.contains(OwnType))
+        m_holdsSecret = false;
     // (emptied: a password manager clearing what it put there, or its owner gone)
     if (!offer)
         forget();
-    // An app's copy is taken over, to be there when its app isn't. Not the shell's own, and
-    // not a secret: that stays with its password manager, which takes it away again.
+    // An app's copy is taken over, to be there when its app isn't. Not the shell's own. A
+    // secret too (a password manager's, marked so): held in memory alone, marked as it was,
+    // and taken away again after SecretSeconds. Left with its password manager, the
+    // clipboard was only as quick as that app: Qt in the shell reads the clipboard at every
+    // focus of a window of the shell's, and with a password copied in an app that did not
+    // answer, the shell stood two seconds at each (2026-11-12: twenty times in three minutes).
     // (asked of the offer before the text's reading, below, lets go of it)
-    if (m_keeper && offer && !offer->mimeTypes.contains(OwnType) && !offer->mimeTypes.contains(SecretHint))
+    if (m_keeper && offer && !offer->mimeTypes.contains(OwnType))
         takeOver(offer);
     read(offer, m_reading, [this](const QString &text, bool keep) { received(text, keep); });
 }
@@ -228,7 +235,8 @@ void Clipboard::takeOver(ClipboardOffer *offer)
             types << t;
     auto taking = std::make_shared<Taking>();
     const int generation = m_generation;
-    const auto finish = [this, taking, generation] {
+    const bool secret = offer->mimeTypes.contains(SecretHint);
+    const auto finish = [this, taking, generation, secret] {
         if (taking->done)
             return;
         taking->done = true;
@@ -239,10 +247,12 @@ void Clipboard::takeOver(ClipboardOffer *offer)
         // the app's)
         for (const QString &t : TextTypes) {
             if (const QByteArray text = taking->data.value(t); !text.isEmpty() && text.size() <= MaxBytes) {
-                received(QString::fromUtf8(text), true);
+                received(QString::fromUtf8(text), !secret);
                 break;
             }
         }
+        if (secret)     // (marked as it was, whatever the mark's content was read as)
+            taking->data.insert(SecretHint, QByteArrayLiteral("secret"));
         own(taking->data);
     };
     for (const QString &type : std::as_const(types)) {
@@ -312,7 +322,10 @@ void Clipboard::own(const QHash<QString, QByteArray> &data)
     zwlr_data_control_source_v1_offer(source, OwnType.toUtf8().constData());
     m_device->set_selection(source);
     wl_display_flush(display());
-    if (m_keeper) {
+    m_holdsSecret = data.contains(SecretHint);
+    if (m_holdsSecret)
+        m_forget.start();
+    if (m_keeper && !m_holdsSecret) {
         QDir().mkpath(QFileInfo(keptPath()).path());
         QSaveFile kept(keptPath());
         if (kept.open(QIODevice::WriteOnly)) {
@@ -327,6 +340,14 @@ void Clipboard::own(const QHash<QString, QByteArray> &data)
 void Clipboard::forget()
 {
     m_forget.stop();
+    // (a secret the shell holds for its password manager: off the clipboard, as that app
+    // would have taken it)
+    if (m_holdsSecret && m_device) {
+        m_holdsSecret = false;
+        ++m_generation;
+        m_device->set_selection(nullptr);
+        wl_display_flush(display());
+    }
     if (m_text.isEmpty() && !m_secret)
         return;
     m_text.clear();

@@ -60,9 +60,15 @@ The shell is already Qt Quick (ADR 0009), in Mobarchy's theme.
     app it was made in, all its types (a picture too; up to 32 MB), and is who hands it to
     the app pasting. Left with its app, as Wayland has it, a copy was gone when that app was
     closed, and not to be had while it was frozen out of sight (ADR 0051): a paste in the
-    next app got nothing. A secret is not taken over: it stays with its password manager,
-    which takes it away again. Seen in the simulator: a text and a 3 MB picture pasted
+    next app got nothing. Seen in the simulator: a text and a 3 MB picture pasted
     after their source was gone.
+  - **A secret is taken over too** (2026-11-12), in memory alone: marked as it was, never
+    written down or put in the history, and taken off the clipboard after a minute, as its
+    password manager would have. It was first left with its password manager; then the
+    clipboard was only as quick as that app, and with a password copied in one that did not
+    answer, the shell stood two seconds at every focus of one of its windows (the owner,
+    out of the house and in need of his messages: twenty times in three minutes). Seen in
+    the simulator: a marked copy handed out with its app stopped, gone after a minute.
   - **What the shell offers is handed out by a thread of its own** (an event queue apart
     from Qt's, 2026-11-11). Qt in the shell reads the clipboard, waiting, whenever one of
     the shell's windows gets the keyboard; asked of the shell itself, the answer waited

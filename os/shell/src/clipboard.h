@@ -130,6 +130,7 @@ private:
     QPointer<QSocketNotifier> m_reading, m_readingPrimary;
     QString m_text;
     bool m_secret = false;
+    bool m_holdsSecret = false;     // the clipboard is a secret the shell took over
     QTimer m_forget;            // a secret let go of
     void forget();
     QString m_selected;
