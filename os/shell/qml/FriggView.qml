@@ -186,15 +186,31 @@ Item {
             }
         }
         function onRunningChanged() {
-            if (!view.agent.running)
+            if (!view.agent.running) {
                 view.agent.refreshConversations()
+                // (the login that took this view out of the way is over: here is how it went)
+                if (view.awayForLogin) {
+                    view.awayForLogin = false
+                    if (view.open === 0)
+                        view.openWith("text")
+                }
+            }
         }
         function onEvent(kind, text) {
             if ((kind === "done" && !text) || kind === "code")
                 return
             feed.append({ who: kind === "text" ? "mobarchy" : kind, body: text })
+            // A login's page has been opened in the browser: this view, which lies over
+            // everything, goes out of its way. It stayed, the page under it unseen and the
+            // owner with nowhere to log in (2026-11-12, twice). It is back when the login
+            // is over, or when the owner opens it (to paste a code the page ended on).
+            if (kind === "url" && view.open > 0) {
+                view.awayForLogin = true
+                view.collapse()
+            }
         }
     }
+    property bool awayForLogin: false
 
     // Talking instead of typing: speech becomes text on the phone, then goes as a message.
     Voice {
