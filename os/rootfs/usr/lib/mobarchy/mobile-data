@@ -15,6 +15,15 @@ knows nothing of oFono, so this does that part:
   (metric 1000; wifi's is 600, so wifi is used when there is one) and its name servers go to
   systemd-resolved; when it goes down, all of that is taken away again.
 
+The MMS context is another matter (ADR 0055): the MMS engine turns it on for as long as a
+message takes, beside whatever link the internet is on, and talks from its address to the
+operator's MMS centre, mostly through a proxy that only the operator's own name servers know
+and only that context reaches. oFono says the interface, the address and the name servers,
+and sets no route. So while an MMS context is up, what leaves from its address or by its
+interface goes out by it (a routing table of its own: nothing else on the phone is routed
+there), and the names of the MMS centre and its proxy, those alone, are asked of its name
+servers.
+
 Data goes with the mobile radio: the shell's "Mobile" switch and flight mode turn the
 modem off (Online), and the data with it. Roaming is left as oFono has it (off).
 
@@ -139,6 +148,81 @@ class Link:
         log(f"{self.iface}: down")
 
 
+def host_of(address: str) -> str:
+    """The host in an MMS centre's or proxy's address ("http://mmsc.example/path",
+    "proxy.example:8080", "10.0.0.1:8080")."""
+    host = address.split("://", 1)[-1].split("/", 1)[0].rsplit("@", 1)[-1]
+    if host.startswith("["):
+        return host[1:].split("]", 1)[0]
+    return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+
+
+class MmsLink:
+    """An MMS context's interface while it is up: a way out for what is sent from its
+    address, and its name servers for the MMS centre's names."""
+    TABLE_BASE = 2000       # (the table: this and the interface's index)
+    PREF = 2000
+
+    def __init__(self, iface: str):
+        self.iface = iface
+        self.rules: list[list[str]] = []
+        self.table = ""
+
+    def set(self, p: dict) -> None:
+        s = unpack(p.get("Settings", {})) or {}
+        address = s.get("Address", "")
+        if not address:
+            log(f"{self.iface}: an MMS context without an IPv4 address is not handled")
+            return
+        try:
+            index = int(Path(f"/sys/class/net/{self.iface}/ifindex").read_text())
+        except (OSError, ValueError):
+            log(f"{self.iface}: no such interface")
+            return
+        self.clear_routes()
+        self.table = str(self.TABLE_BASE + index)
+        run("ip", "link", "set", self.iface, "up")
+        run("ip", "-4", "addr", "replace", f"{address}/32", "dev", self.iface)
+        gateway = s.get("Gateway", "")
+        via = ["via", gateway] if gateway and gateway != "0.0.0.0" else []
+        if via:     # (the gateway is reached on the link)
+            run("ip", "-4", "route", "replace", gateway, "dev", self.iface, "table", self.table)
+        run("ip", "-4", "route", "replace", "default", *via, "dev", self.iface, "table", self.table)
+        for rule in (["from", address], ["oif", self.iface]):
+            if run("ip", "-4", "rule", "add", *rule, "lookup", self.table, "pref", str(self.PREF)):
+                self.rules.append(rule)
+        # Its name servers answer for the MMS centre and its proxy, and are asked for nothing
+        # else (a routing domain each, no default route for names).
+        dns = list(dict.fromkeys(s.get("DomainNameServers", [])))
+        names = [h for h in dict.fromkeys(host_of(p.get(k, "")) for k in ("MessageProxy", "MessageCenter"))
+                 if h and not is_address(h)]
+        if dns and names:
+            run("resolvectl", "dns", self.iface, *dns)
+            run("resolvectl", "default-route", self.iface, "false")
+            run("resolvectl", "domain", self.iface, *(f"~{n}" for n in names))
+        log(f"{self.iface}: MMS from {address}" + (f", {' and '.join(names)} asked of {' '.join(dns)}" if dns and names else ""))
+
+    def clear_routes(self) -> None:
+        for rule in self.rules:
+            run("ip", "-4", "rule", "del", *rule, "lookup", self.table, "pref", str(self.PREF))
+        self.rules = []
+        if self.table:
+            run("ip", "-4", "route", "flush", "table", self.table)
+
+    def clear(self) -> None:
+        self.clear_routes()
+        run("resolvectl", "revert", self.iface)
+        log(f"{self.iface}: MMS over")
+
+
+def is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
 class Modem:
     def __init__(self, bus: Gio.DBusConnection, path: str):
         self.bus, self.path = bus, path
@@ -148,6 +232,8 @@ class Modem:
         self.context = ""           # the internet context's path
         self.active = False
         self.link: Link | None = None
+        self.mms: dict[str, MmsLink] = {}       # the MMS contexts that are up, by path
+        self.mms_watched: set[str] = set()
         self.retry = 0
         self.subs = [
             bus.signal_subscribe(OFONO, None, "PropertyChanged", path, None, Gio.DBusSignalFlags.NONE,
@@ -191,8 +277,16 @@ class Modem:
         # (the MMS context too, ADR 0055: the MMS engine turns it on itself when it has a
         # message to fetch or send, and reads the MMS centre and its proxy from it)
         for path, p in (r[0] if r else []):
-            if p.get("Type") == "mms" and not p.get("AccessPointName"):
+            if p.get("Type") != "mms":
+                continue
+            if not p.get("AccessPointName"):
                 self.provision_mms(path)
+            if path not in self.mms_watched:
+                self.mms_watched.add(path)
+                self.subs.append(self.bus.signal_subscribe(
+                    OFONO, "org.ofono.ConnectionContext", "PropertyChanged", path, None,
+                    Gio.DBusSignalFlags.NONE, self.mms_changed, None))
+            self.mms_follow(path, p)
         for path, p in (r[0] if r else []):
             if p.get("Type") == "internet":
                 if path != self.context:
@@ -280,6 +374,24 @@ class Modem:
         elif name in ("Settings", "IPv6.Settings") and self.active:
             self.configure(self.props(self.context, "org.ofono.ConnectionContext"))
 
+    def mms_changed(self, _bus, _sender, path, _iface, _signal, params, _data) -> None:
+        # (its Settings come before its Active: the way out is there when the MMS engine,
+        # which waits for Active, starts)
+        if params.unpack()[0] in ("Active", "Settings"):
+            self.mms_follow(path, self.props(path, "org.ofono.ConnectionContext"))
+
+    def mms_follow(self, path: str, p: dict) -> None:
+        settings = unpack(p.get("Settings", {})) or {}
+        iface = settings.get("Interface", "")
+        up = bool(iface and settings.get("Address"))
+        had = self.mms.get(path)
+        if had and (not up or had.iface != iface):
+            had.clear()
+            del self.mms[path]
+        if up:
+            link = self.mms.setdefault(path, MmsLink(iface))
+            link.set(p)
+
     # --- the network --------------------------------------------------------------------
     def configure(self, p: dict) -> None:
         v4, v6 = unpack(p.get("Settings", {})) or {}, unpack(p.get("IPv6.Settings", {})) or {}
@@ -304,6 +416,9 @@ class Modem:
         for s in self.subs:
             self.bus.signal_unsubscribe(s)
         self.unconfigure()
+        for link in self.mms.values():
+            link.clear()
+        self.mms = {}
 
 
 def main() -> int:
