@@ -8,6 +8,7 @@ The first file that exists wins, and real environment variables override file va
     /etc/mobarchy/agent.env
 
 Secrets (ANTHROPIC_API_KEY, and the speech services' keys) live only in these files, never in the repo.
+(The owner's Claude login is a file of its own beside them, ~/.config/mobarchy/claude-token: agents.py.)
 """
 
 from __future__ import annotations

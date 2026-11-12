@@ -5,20 +5,26 @@
     local    a small model on the phone (llama.cpp), the offline fallback (local.py)
     api      the Anthropic API with a key (runtime.py)
 
-Logins belong to the tools (~/.claude, ~/.codex); Mobarchy never handles tokens. Every
-agent gets the phone's MCP server (mobarchy-mcp) as its tools.
+Logins belong to the tools (~/.claude, ~/.codex), with one exception: Claude's is a
+one-year token of Claude Code's own making (`claude setup-token`), which Claude Code does
+not keep and Mobarchy does, beside the owner's API keys (ADR 0010, 2026-11-12). Every agent
+gets the phone's MCP server (mobarchy-mcp) as its tools.
 """
 
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
+import pty
 import re
 import shutil
 import socket
+import struct
 import sys
 import tempfile
+import termios
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -89,11 +95,67 @@ CLAUDE_INSTALLER = "https://claude.ai/install.sh"
 
 
 def claude_bin() -> str | None:
+    use_claude_token()      # (whoever is about to start it: with the owner's login)
     found = shutil.which("claude")
     if found:
         return found
     local = Path.home() / ".local/bin/claude"
     return str(local) if local.exists() else None
+
+
+# The owner's login to Claude: a token that lasts a year (`claude setup-token`), kept here
+# and given to Claude Code in its environment. Claude Code's ordinary login (`auth login`)
+# runs out when it has not been renewed for a while, and then nothing works until the owner
+# logs in again: found out of the house, with people watching (2026-11-12).
+CLAUDE_TOKEN = Path.home() / ".config/mobarchy/claude-token"
+CLAUDE_TOKEN_DAYS = 365
+CLAUDE_TOKEN_WARN_DAYS = 30
+CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+_TOKEN_RE = re.compile(r"sk-ant-oat\d\d-[A-Za-z0-9_-]{20,}")
+# (a terminal's hyperlink: the whole address, whatever the screen's width did to its text)
+_OSC8_RE = re.compile(r"\x1b\]8;[^;\x07\x1b]*;(https://[^\x07\x1b]+)(?:\x07|\x1b\\)")
+_ANSI_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+_token_from_file = False
+
+
+def claude_token_expires() -> float | None:
+    """When the kept token stops working (it is not asked of Anthropic: a year from when
+    it was made), or None with none kept."""
+    try:
+        return CLAUDE_TOKEN.stat().st_mtime + CLAUDE_TOKEN_DAYS * 86400
+    except OSError:
+        return None
+
+
+def use_claude_token() -> None:
+    """The kept token into this process's environment, where every `claude` started from
+    here finds it. One the owner set there themselves is left alone."""
+    global _token_from_file
+    try:
+        token = CLAUDE_TOKEN.read_text().strip()
+    except OSError:
+        token = ""
+    if token and (_token_from_file or not os.environ.get(CLAUDE_TOKEN_ENV)):
+        os.environ[CLAUDE_TOKEN_ENV] = token
+        _token_from_file = True
+    elif not token and _token_from_file:
+        os.environ.pop(CLAUDE_TOKEN_ENV, None)
+        _token_from_file = False
+
+
+def _keep_claude_token(token: str) -> None:
+    CLAUDE_TOKEN.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CLAUDE_TOKEN.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    tmp.replace(CLAUDE_TOKEN)
+    use_claude_token()
+
+
+def _forget_claude_token() -> None:
+    CLAUDE_TOKEN.unlink(missing_ok=True)
+    use_claude_token()
 
 
 async def _run(*cmd: str, env: dict | None = None, timeout: float = 30) -> tuple[int, str]:
@@ -115,6 +177,11 @@ async def claude_status() -> Status:
         s.detail = "Claude Code is not installed"
         return s
     s.installed = True
+    use_claude_token()
+    expires = claude_token_expires() if _token_from_file else None
+    if expires is not None and time.time() >= expires:
+        s.detail = "the login has run out: log in again"
+        return s
     code, out = await _run(exe, "auth", "status", "--json")
     try:
         auth = json.loads(out)
@@ -124,8 +191,16 @@ async def claude_status() -> Status:
     s.ready = bool(auth.get("loggedIn"))
     if s.ready:
         who = auth.get("email") or auth.get("account", {}).get("email") or ""
-        plan = auth.get("subscriptionType") or auth.get("authMethod") or ""
-        s.detail = " · ".join(x for x in (who, plan) if x)
+        plan = auth.get("subscriptionType") or ""
+        if not plan and auth.get("authMethod") not in (None, "", "oauth_token"):
+            plan = auth["authMethod"]
+        until = ""
+        if expires is not None:
+            # (said from a month before it runs out: time to log in again at home)
+            day = time.strftime("%-d %B %Y", time.localtime(expires))
+            until = f"log in again before {day}" if expires - time.time() < CLAUDE_TOKEN_WARN_DAYS * 86400 \
+                else f"logged in until {day}"
+        s.detail = " · ".join(x for x in (who, plan, until) if x)
     else:
         s.detail = "not logged in"
     return s
@@ -315,11 +390,100 @@ async def claude_setup(on_event: EventHandler) -> bool:
         return True
 
     await _emit(on_event, Event("text", "Opening the Claude login page in the browser. Log in there, then come back."))
-    env = dict(os.environ, BROWSER="mobarchy-open")
-    proc = await asyncio.create_subprocess_exec(
-        claude_bin(), "auth", "login", stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env=env)
-    return await _login(proc, on_event, url_marker="visit:", wants_code=True) and (await claude_status()).ready
+    return await _claude_token_login(on_event) and (await claude_status()).ready
+
+
+async def _stdin_lines() -> AsyncIterator[str]:
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    while line := await reader.readline():
+        yield line.decode(errors="replace")
+
+
+async def _claude_token_login(on_event: EventHandler, codes: AsyncIterator[str] | None = None,
+                              timeout: float = 900) -> bool:
+    """`claude setup-token`, driven: its login page opened in the browser, the code that
+    page ends on (typed or pasted in the shell: our stdin, a line) handed to it, and the token
+    it then shows kept. It draws a terminal's screen and wants a terminal, so it gets one (a
+    wide one: a token broken over lines is not a token)."""
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 2000, 0, 0))
+    # (the tool opens its page itself, and that page comes back to the tool on its own; the
+    # address it also shows is for when that did not happen, and ends on a code to paste)
+    env = dict(os.environ, BROWSER="mobarchy-open", TERM="xterm-256color")
+    env.pop(CLAUDE_TOKEN_ENV, None)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            claude_bin(), "setup-token", stdin=slave, stdout=slave, stderr=slave, env=env,
+            start_new_session=True)
+    finally:
+        os.close(slave)
+    loop = asyncio.get_running_loop()
+    chunks: asyncio.Queue[bytes] = asyncio.Queue()
+
+    def readable() -> None:
+        try:
+            data = os.read(master, 65536)
+        except OSError:        # (the other end closed: the tool is gone)
+            data = b""
+        if not data:
+            loop.remove_reader(master)
+        chunks.put_nowait(data)
+
+    loop.add_reader(master, readable)
+
+    async def forward() -> None:
+        async for line in (codes if codes is not None else _stdin_lines()):
+            if line.strip() and proc.returncode is None:
+                os.write(master, line.strip().encode() + b"\r")
+
+    forwarding = asyncio.create_task(forward())
+    seen, told, token = "", False, ""
+    deadline = loop.time() + timeout
+    try:
+        while True:
+            # (a token seen: a moment more, for the rest of it if it came in two pieces)
+            wait = 1.5 if token else deadline - loop.time()
+            if wait <= 0:
+                await _emit(on_event, Event("error", "The login was not completed in time."))
+                return False
+            try:
+                data = await asyncio.wait_for(chunks.get(), wait)
+            except TimeoutError:
+                if token:
+                    break
+                continue
+            if not data:
+                break
+            seen += data.decode(errors="replace")
+            if not told and (m := _OSC8_RE.search(seen)):
+                told = True
+                await _emit(on_event, Event("url", m.group(1)))
+                await _emit(on_event, Event("code", "If the login page shows a code, paste it here."))
+            found = _TOKEN_RE.findall(_ANSI_RE.sub("", seen))
+            if found:
+                token = max(found, key=len)
+        if not token:
+            last = [ln.strip() for ln in _ANSI_RE.sub("", seen).splitlines() if ln.strip()]
+            await _emit(on_event, Event("error", "The login did not give a token"
+                                        + (f": {last[-1][:200]}" if last else ".")))
+            return False
+        _keep_claude_token(token)
+        return True
+    finally:
+        forwarding.cancel()
+        try:
+            loop.remove_reader(master)
+        except (OSError, ValueError):
+            pass
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except TimeoutError:
+                proc.kill()
+        os.close(master)
 
 
 async def _forward_stdin(proc: asyncio.subprocess.Process) -> None:
@@ -550,6 +714,8 @@ async def logout(agent: str, on_event: EventHandler) -> bool:
         await _emit(on_event, Event("error", f"There is no login to leave for {agent}."))
         return False
     args = ["auth", "logout"] if agent == "claude" else ["logout"]
+    if agent == "claude":
+        _forget_claude_token()
     proc = await asyncio.create_subprocess_exec(path, *args, stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.STDOUT)
     out, _ = await proc.communicate()

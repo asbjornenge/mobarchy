@@ -24,14 +24,27 @@ shell offers a choice: "Choose your agent".
 
 | Agent | Runs | Account / login |
 |---|---|---|
-| `claude` | the owner's Claude Code, `claude -p --output-format stream-json`, with the phone's MCP server as its only tools | Claude Code's own (`claude auth login`: subscription or Console). Installed on demand with Anthropic's installer, never shipped in the image |
+| `claude` | the owner's Claude Code, `claude -p --output-format stream-json`, with the phone's MCP server as its only tools | Claude Code's own, as a one-year token (`claude setup-token`: subscription; see below). Installed on demand with Anthropic's installer, never shipped in the image |
 | `openai` | the owner's Codex (`codex exec --json`) with the phone's MCP server | Codex's own (`codex login`: ChatGPT account or API key) |
 | `local` | a small model on the phone (llama.cpp), with the tool loop in mobarchy-agent | none; always there; the fallback without network |
 | `api` | the Anthropic API directly (the existing runtime) | an API key in `~/.config/mobarchy/agent.env` |
 
-- Logins belong to the tools (`~/.claude`, `~/.codex`). Mobarchy never handles tokens.
+- Logins belong to the tools (`~/.claude`, `~/.codex`). Mobarchy never handles tokens,
+  with the one exception below.
   Several agents can be logged in at once; one is active, and the owner switches in the
   home screen.
+- **Claude's login is a one-year token, kept by Mobarchy** (2026-11-12). Claude Code's
+  ordinary login runs out when it has not been renewed for a while, and then every request
+  fails until the owner logs in again (so its documentation says, and so it went: the
+  owner's ran out one evening and he found the agent logged out the next morning, out of
+  the house, with people watching). For use without someone at a terminal Claude Code has
+  `claude setup-token`: the same login page, a token that lasts a year, which it shows
+  and does not keep. mobarchy-agent drives it (in a terminal of its own: it draws a
+  screen), keeps the token in `~/.config/mobarchy/claude-token` (the owner's alone, beside
+  the API keys of agent.env), and gives it to every `claude` it starts as
+  `CLAUDE_CODE_OAUTH_TOKEN`. It can make model requests and nothing else. The agent's card
+  says until when it lasts, and from a month before, to log in again; logging out forgets
+  it. A token the owner has set in the environment themselves is left alone.
 - Login on the phone: the tool opens the browser (Firefox) on its OAuth page with a
   localhost callback, so the login completes on the phone without copying codes.
 - Only the phone's tools: `--strict-mcp-config` with mobarchy-mcp, and only
