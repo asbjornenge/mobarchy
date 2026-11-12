@@ -16,6 +16,7 @@ LayerWindow {
     required property Keyboard keyboard
     property bool locked: false
     signal copyOffered(string text)
+    signal loginOver()
 
     function openFrigg(how) { view.openWith(how) }
     function close() { if (view.open > 0) view.collapse() }
@@ -64,5 +65,6 @@ LayerWindow {
         keyboard: overlay.keyboard
         locked: overlay.locked
         onCopyOffered: (text) => overlay.copyOffered(text)
+        onLoginOver: overlay.loginOver()
     }
 }

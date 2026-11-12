@@ -34,6 +34,13 @@ QtObject {
         keyboard: shell.keyboard
         locked: shell.lockScreen.shown
         onCopyOffered: (text) => shell.editBubble.offer(text)
+        // (a login done in the browser: back home, the conversation open on how it went)
+        onLoginOver: {
+            if (shell.lockScreen.shown)
+                return
+            shell.goHome()
+            shell.talkOverlay.openFrigg("text")
+        }
     }
     readonly property Keyboard keyboard: Keyboard {}
     // (the one that keeps what is copied: every copy taken over from its app)
@@ -700,6 +707,7 @@ QtObject {
         keyboard: shell.keyboard
         laptop: shell.laptop
         inset: shell.device.inset(shell.inUse, "bottom", shell.rotation.turns)
+        covered: shell.talkOverlay.wanted
         onHome: shell.goHome()
     }
 }

@@ -142,13 +142,8 @@ Item {
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: view.topGap
         z: 4
-        Rectangle {
-            anchors.centerIn: parent
-            width: 40; height: 5; radius: 2.5
-            color: Theme.muted
-            opacity: 0.6
-        }
-        TapHandler { onTapped: view.collapse() }
+        // (no bar to tap up here: the line at the bottom of the screen closes it, as it
+        // goes home from anything else; a drag down from the top still does too)
         DragHandler {
             target: null
             xAxis.enabled: false
@@ -188,11 +183,11 @@ Item {
         function onRunningChanged() {
             if (!view.agent.running) {
                 view.agent.refreshConversations()
-                // (the login that took this view out of the way is over: here is how it went)
+                // (the login that took this view out of the way is over: back from the
+                // browser, to here and how it went)
                 if (view.awayForLogin) {
                     view.awayForLogin = false
-                    if (view.open === 0)
-                        view.openWith("text")
+                    view.loginOver()
                 }
             }
         }
@@ -200,17 +195,29 @@ Item {
             if ((kind === "done" && !text) || kind === "code")
                 return
             feed.append({ who: kind === "text" ? "mobarchy" : kind, body: text })
-            // A login's page has been opened in the browser: this view, which lies over
-            // everything, goes out of its way. It stayed, the page under it unseen and the
-            // owner with nowhere to log in (2026-11-12, twice). It is back when the login
-            // is over, or when the owner opens it (to paste a code the page ended on).
-            if (kind === "url" && view.open > 0) {
+            // A login has a page for the browser: this view, which lies over everything
+            // and has the keyboard, goes out of the way first, and then the page is opened
+            // (the browser comes forward with it). The view stayed, the page under it
+            // unseen and the owner with nowhere to log in (2026-11-12, twice). It is back
+            // when the login is over, or when the owner opens it (to paste a code the page
+            // ended on).
+            if (kind === "url") {
                 view.awayForLogin = true
-                view.collapse()
+                if (view.open > 0)
+                    view.collapse()
+                loginPage.url = text
+                loginPage.restart()
             }
         }
     }
     property bool awayForLogin: false
+    signal loginOver()
+    Timer {
+        id: loginPage
+        property string url: ""
+        interval: 300       // (the layer is gone 120 ms after it is closed: TalkOverlay)
+        onTriggered: view.agent.openUrl(url)
+    }
 
     // Talking instead of typing: speech becomes text on the phone, then goes as a message.
     Voice {

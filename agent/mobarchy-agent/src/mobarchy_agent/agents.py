@@ -409,9 +409,17 @@ async def _claude_token_login(on_event: EventHandler, codes: AsyncIterator[str] 
     wide one: a token broken over lines is not a token)."""
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 2000, 0, 0))
-    # (the tool opens its page itself, and that page comes back to the tool on its own; the
-    # address it also shows is for when that did not happen, and ends on a code to paste)
-    env = dict(os.environ, BROWSER="mobarchy-open", TERM="xterm-256color")
+    # The tool opens a page itself (its "browser" is given the address), one that comes back
+    # to the tool on its own when the owner has logged in: no code to copy. That address is
+    # not opened here but handed on (the "url" event): whoever shows the login opens it, when
+    # it is out of the page's way (the shell's conversation lay over the browser, and the
+    # page under it was never seen). The address the tool also shows on its screen is for
+    # when it had no browser to ask: that one ends on a code to paste.
+    handed = Path(tempfile.mkdtemp(prefix="mobarchy-login-"))
+    (handed / "browser").write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$MOBARCHY_LOGIN_URL"\n')
+    (handed / "browser").chmod(0o700)
+    env = dict(os.environ, BROWSER=str(handed / "browser"), MOBARCHY_LOGIN_URL=str(handed / "url"),
+               TERM="xterm-256color")
     env.pop(CLAUDE_TOKEN_ENV, None)
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -419,6 +427,12 @@ async def _claude_token_login(on_event: EventHandler, codes: AsyncIterator[str] 
             start_new_session=True)
     finally:
         os.close(slave)
+
+    def handed_url() -> str:
+        try:
+            return (handed / "url").read_text().strip()
+        except OSError:
+            return ""
     loop = asyncio.get_running_loop()
     chunks: asyncio.Queue[bytes] = asyncio.Queue()
 
@@ -440,11 +454,12 @@ async def _claude_token_login(on_event: EventHandler, codes: AsyncIterator[str] 
 
     forwarding = asyncio.create_task(forward())
     seen, told, token = "", False, ""
+    shown_at = None     # when the tool's screen first showed its address
     deadline = loop.time() + timeout
     try:
         while True:
             # (a token seen: a moment more, for the rest of it if it came in two pieces)
-            wait = 1.5 if token else deadline - loop.time()
+            wait = 1.5 if token else min(0.5, deadline - loop.time())
             if wait <= 0:
                 await _emit(on_event, Event("error", "The login was not completed in time."))
                 return False
@@ -453,14 +468,22 @@ async def _claude_token_login(on_event: EventHandler, codes: AsyncIterator[str] 
             except TimeoutError:
                 if token:
                     break
-                continue
-            if not data:
+                data = None
+            if data == b"":
                 break
-            seen += data.decode(errors="replace")
-            if not told and (m := _OSC8_RE.search(seen)):
-                told = True
-                await _emit(on_event, Event("url", m.group(1)))
-                await _emit(on_event, Event("code", "If the login page shows a code, paste it here."))
+            if data:
+                seen += data.decode(errors="replace")
+            if not told:
+                shown = _OSC8_RE.search(seen)
+                if shown and shown_at is None:
+                    shown_at = loop.time()
+                # (the page that needs no code; or, the tool not having asked for a browser
+                # in three seconds, the one that ends on a code)
+                url = handed_url() or (shown.group(1) if shown and loop.time() - shown_at > 3 else "")
+                if url:
+                    told = True
+                    await _emit(on_event, Event("url", url))
+                    await _emit(on_event, Event("code", "If the login page shows a code, paste it here."))
             found = _TOKEN_RE.findall(_ANSI_RE.sub("", seen))
             if found:
                 token = max(found, key=len)
@@ -484,6 +507,7 @@ async def _claude_token_login(on_event: EventHandler, codes: AsyncIterator[str] 
             except TimeoutError:
                 proc.kill()
         os.close(master)
+        shutil.rmtree(handed, ignore_errors=True)
 
 
 async def _forward_stdin(proc: asyncio.subprocess.Process) -> None:

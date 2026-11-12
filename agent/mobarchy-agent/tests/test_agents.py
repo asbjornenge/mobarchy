@@ -111,6 +111,9 @@ if sys.argv[1:] == ["setup-token"]:
     sys.stdout.write("Browser didn't open? Use the url below\r\n\x1b]8;id=1;" + url + "\x07" + url[:40] + "\r\n" + url[40:] + "\x1b]8;;\x07\r\n")
     sys.stdout.write("Paste code here if prompted > ")
     sys.stdout.flush()
+    if os.environ.get("FAKE_OPENS_BROWSER"):
+        import subprocess
+        subprocess.run([os.environ["BROWSER"], url.replace("state=abc", "state=auto")], check=True)
     code = sys.stdin.readline().strip()
     if code != "the-code":
         sys.stdout.write("\r\n\x1b[31mInvalid code\x1b[39m\r\n"); sys.exit(1)
@@ -146,7 +149,8 @@ def _login(codes, timeout=20):
 
     async def gen():
         for c in codes:
-            await asyncio.sleep(0.3)
+            while not events:       # (the owner has the page before they have its code)
+                await asyncio.sleep(0.1)
             yield c
         await asyncio.sleep(60)
 
@@ -172,6 +176,17 @@ def test_claude_token_login_keeps_the_token(tmp_path, monkeypatch):
     assert os.environ[agents.CLAUDE_TOKEN_ENV] == token
     assert "logged in until" in status.detail
     assert not any(token in e.text for e in events)         # (never shown)
+
+
+def test_claude_token_login_hands_on_the_page_the_tool_would_open(tmp_path, monkeypatch):
+    _fake_claude(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_OPENS_BROWSER", "1")
+    ok, status, events = _login(["the-code\n"])
+    assert ok and status.ready
+    # (the address given to the tool's "browser", not the one on its screen)
+    assert [(e.kind, e.text) for e in events][0] == \
+        ("url", "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=auto")
+    assert [e.kind for e in events] == ["url", "code"]
 
 
 def test_claude_token_login_wrong_code(tmp_path, monkeypatch):

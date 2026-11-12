@@ -19,6 +19,9 @@ LayerWindow {
     property int inset: 0
     // laptop mode: its keyboard is always up; no toggle
     property bool laptop: false
+    // Frigg's conversation lies over the screen: a tap on the line closes it, whatever the
+    // keyboard (the owner, stuck in it, tapped here and nothing went).
+    property bool covered: false
     signal home()
 
     height: 32 + inset
@@ -65,7 +68,7 @@ LayerWindow {
         }
         onTapped: {
             const now = Date.now()
-            if (!edge.keyboard.visible && !edge.laptop || now - edge.lastTap < 400)
+            if (edge.covered || !edge.keyboard.visible && !edge.laptop || now - edge.lastTap < 400)
                 edge.home()
             edge.lastTap = now
         }
