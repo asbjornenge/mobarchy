@@ -62,6 +62,11 @@ The shell is already Qt Quick (ADR 0009), in Mobarchy's theme.
     closed, and not to be had while it was frozen out of sight (ADR 0051): a paste in the
     next app got nothing. Seen in the simulator: a text and a 3 MB picture pasted
     after their source was gone.
+  - **A copy made in one of the shell's own apps is taken over as any other** (2026-11-13).
+    Messages, Phone and the rest are processes of their own with the shell's program, and
+    marked their copies as the shell marks its own; the shell that keeps the copies took
+    them for its own and left them where they were made, frozen a moment later: a message
+    copied in Messages was not there to paste. The mark is each process's own now.
   - **A secret is taken over too** (2026-11-12), in memory alone: marked as it was, never
     written down or put in the history, and taken off the clipboard after a minute, as its
     password manager would have. It was first left with its password manager; then the

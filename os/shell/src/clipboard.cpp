@@ -21,8 +21,13 @@ const QStringList TextTypes = {QStringLiteral("text/plain;charset=utf-8"), QStri
                                QStringLiteral("text/plain"), QStringLiteral("TEXT"), QStringLiteral("STRING")};
 // Password managers mark secrets with this (KDE's convention, also used by KeePassXC).
 const QString SecretHint = QStringLiteral("x-kde-passwordManagerHint");
-// Our own copies carry this, so the shell doesn't read back what it just set.
-const QString OwnType = QStringLiteral("application/x-mobarchy-shell");
+// A copy this process put there carries this, so it doesn't read back what it just set:
+// this process's, by its number. The shell's apps (Messages, Phone...) are processes of
+// their own with the same program: a mark they all shared had the shell that keeps the
+// copies take a message copied in Messages for its own and leave it with Messages, which
+// was frozen out of sight a moment later: nothing to paste (2026-11-13).
+const QString OwnPrefix = QStringLiteral("application/x-mobarchy-shell");
+const QString OwnType = OwnPrefix + QStringLiteral("-%1").arg(QCoreApplication::applicationPid());
 
 wl_display *display()
 {
@@ -223,7 +228,8 @@ bool isContent(const QString &type)
 {
     static const QStringList NotContent = {QStringLiteral("TARGETS"), QStringLiteral("MULTIPLE"),
                                            QStringLiteral("TIMESTAMP"), QStringLiteral("SAVE_TARGETS")};
-    return !type.isEmpty() && !NotContent.contains(type);
+    // (nor another Mobarchy process's mark on its copy)
+    return !type.isEmpty() && !NotContent.contains(type) && !type.startsWith(OwnPrefix);
 }
 } // namespace
 
