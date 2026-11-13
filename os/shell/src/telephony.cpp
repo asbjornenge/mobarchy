@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QCryptographicHash>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -123,6 +124,30 @@ Telephony::Telephony(QObject *parent)
         if (m_keeper)
             (new MmsHandler(this))->registerOnBus();
     });
+    // The messages are a file that several write (the shell's instance: an SMS in, an MMS
+    // fetched, a status; the agent) and several show (Messages is a process of its own):
+    // whoever shows them follows the file. Told of an SMS by the modem alone, Messages showed
+    // nothing of a picture message that had come and been fetched until it was started again
+    // (2026-11-13). (The file is replaced, not written into: its directory is what changes.)
+    {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                            + QStringLiteral("/mobarchy");
+        QDir().mkpath(dir);
+        const QString file = dir + QStringLiteral("/messages.json");
+        auto *files = new QFileSystemWatcher({dir}, this);
+        auto *settle = new QTimer(this);
+        settle->setSingleShot(true);
+        settle->setInterval(150);
+        connect(settle, &QTimer::timeout, this, &Telephony::messagesChanged);
+        connect(files, &QFileSystemWatcher::directoryChanged, this,
+                [file, settle, seen = QFileInfo(file).lastModified()]() mutable {
+            const QDateTime now = QFileInfo(file).lastModified();
+            if (now == seen)
+                return;
+            seen = now;
+            settle->start();
+        });
+    }
     qDBusRegisterMetaType<OfonoObject>();
     qDBusRegisterMetaType<OfonoObjectList>();
 
