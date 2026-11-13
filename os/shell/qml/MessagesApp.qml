@@ -29,15 +29,32 @@ Window {
         onShowRequested: (number) => win.show(number)
     }
     // A message's text as the bubble shows it: what it says, with the addresses in it as
-    // links (https://…, http://…, www.…; what ends a sentence after one is not part of it).
+    // links: https://…, http://…, www.…, and a bare name as it is mostly written
+    // ("example.no", "example.no/time": a name under a country's or one of the common
+    // endings). What ends a sentence after one is not part of it, and a mail address is none.
+    readonly property var linkPattern: new RegExp(
+        "(?:https?:\\/\\/|www\\.)[^\\s<>\"]+"
+        + "|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+"
+        + "(?:[a-z]{2}|com|net|org|info|app|dev|online|site|shop|store|tech|cloud|blog|page|link|live|news|email|team|work|world|today|xyz)"
+        + "(?![a-z0-9-])(?:[\\/?#][^\\s<>\"]*)?", "gi")
     function linked(text) {
         const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-        const re = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi
+        const re = linkPattern
+        re.lastIndex = 0
         let out = "", at = 0, m
         while ((m = re.exec(text)) !== null) {
+            const before = m.index > 0 ? text[m.index - 1] : " "
+            const scheme = /^(?:https?:\/\/|www\.)/i.test(m[0])
+            // (part of a longer word or of a mail address: "a.b@example.no", "x_example.no";
+            // a bare name whose ending has capitals is a sentence without its space: "Hei.No")
+            if (/[A-Za-z0-9@_.\-\/]/.test(before) || text[m.index + m[0].length] === "@"
+                    || (!scheme && /[A-Z]/.test(m[0].split(/[\/?#]/)[0].split(".").pop()))) {
+                re.lastIndex = m.index + Math.max(1, m[0].indexOf(".") + 1)
+                continue
+            }
             let url = m[0].replace(/[.,;:!?)\]'"]+$/, "")
             out += esc(text.slice(at, m.index))
-            const href = /^www\./i.test(url) ? "https://" + url : url
+            const href = /^https?:\/\//i.test(url) ? url : "https://" + url
             out += '<a href="' + esc(href).replace(/"/g, "&quot;") + '"><u>' + esc(url) + "</u></a>"
             at = m.index + url.length
             re.lastIndex = at
