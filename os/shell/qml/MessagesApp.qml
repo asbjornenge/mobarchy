@@ -55,7 +55,10 @@ Window {
             let url = m[0].replace(/[.,;:!?)\]'"]+$/, "")
             out += esc(text.slice(at, m.index))
             const href = /^https?:\/\//i.test(url) ? url : "https://" + url
-            out += '<a href="' + esc(href).replace(/"/g, "&quot;") + '"><u>' + esc(url) + "</u></a>"
+            // (the address as it is: what stands in href is handed back letter for letter,
+            // an "&amp;" too, and a page was opened without its last parameter; an address
+            // here has no quote or angle bracket in it)
+            out += '<a href="' + href + '"><u>' + esc(url) + "</u></a>"
             at = m.index + url.length
             re.lastIndex = at
         }
