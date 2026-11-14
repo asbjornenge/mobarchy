@@ -22,6 +22,19 @@ Window {
     }
 
     Contacts { id: contacts }
+
+    // pictures (or other files) picked to go with the message being written: an MMS
+    property var attached: []
+    FilePortal {
+        id: picker
+        onChosen: (paths) => {
+            const all = win.attached.slice()
+            for (const p of paths)
+                if (all.indexOf(p) < 0)
+                    all.push(p)
+            win.attached = all
+        }
+    }
     // a conversation asked for (a notification tapped): at the start, or while open
     AppLink {
         name: "org.mobarchy.Messages"
@@ -279,7 +292,28 @@ Window {
                             sourceSize.width: thread.width * 0.75 * Screen.devicePixelRatio
                             width: Math.min(thread.width * 0.75, implicitWidth > 0 ? implicitWidth / Screen.devicePixelRatio : thread.width * 0.75)
                             height: implicitWidth > 0 ? width * implicitHeight / implicitWidth : 160
-                            TapHandler { onTapped: Qt.openUrlExternally("file://" + attachment.modelData.path) }
+                            TapHandler {
+                                onTapped: Qt.openUrlExternally("file://" + attachment.modelData.path)
+                                // held: kept among the owner's pictures (Pictures/Messages)
+                                onLongPressed: {
+                                    savedNote.ok = tel.savePicture(attachment.modelData.path) !== ""
+                                    savedNote.restart()
+                                }
+                            }
+                            Rectangle {
+                                visible: savedNote.running
+                                anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 10 }
+                                width: savedText.implicitWidth + 24; height: 30; radius: 15
+                                color: Qt.alpha(Theme.bgDark, 0.85)
+                                Text {
+                                    id: savedText
+                                    anchors.centerIn: parent
+                                    text: savedNote.ok ? qsTr("Saved in Pictures") : qsTr("Could not be saved")
+                                    color: savedNote.ok ? Theme.fg : Theme.red
+                                    font { family: Theme.font; pixelSize: 13 }
+                                }
+                                Timer { id: savedNote; property bool ok: true; interval: 1800 }
+                            }
                         }
                         Rectangle {
                             id: named
@@ -368,6 +402,7 @@ Window {
                     anchors.rightMargin: 6
                     visible: message.status === "sending" || message.status === "failed"
                     text: message.status === "sending" ? qsTr("Sending…")
+                          : (message.modelData.attachments ?? []).length > 0 ? qsTr("The picture message was not sent")
                           : qsTr("Not sent: it goes again when there is a network")
                     color: message.status === "failed" ? Theme.red : Theme.muted
                     font { family: Theme.font; pixelSize: 12 }
@@ -380,29 +415,96 @@ Window {
         Rectangle {
             id: composer
             anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-            height: 60
+            height: 60 + (win.attached.length > 0 ? 84 : 0)
             color: Theme.bgDark
+            // what is picked to go with it: a row above the text, a tap takes one away
+            ListView {
+                id: picked
+                visible: win.attached.length > 0
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                height: 72
+                orientation: ListView.Horizontal
+                spacing: 8
+                clip: true
+                model: win.attached
+                delegate: Rectangle {
+                    id: pickedOne
+                    required property string modelData
+                    required property int index
+                    readonly property bool picture: /\.(jpe?g|png|gif|webp|heic|bmp)$/i.test(modelData)
+                    width: picture ? 72 : Math.min(180, pickedName.implicitWidth + 44)
+                    height: 72
+                    radius: 10
+                    color: Theme.panel
+                    clip: true
+                    Image {
+                        visible: pickedOne.picture
+                        anchors.fill: parent
+                        source: pickedOne.picture ? "file://" + pickedOne.modelData : ""
+                        asynchronous: true
+                        autoTransform: true
+                        fillMode: Image.PreserveAspectCrop
+                        sourceSize.width: 144
+                    }
+                    Text {
+                        id: pickedName
+                        visible: !pickedOne.picture
+                        anchors { left: parent.left; leftMargin: 10; right: parent.right; rightMargin: 30; verticalCenter: parent.verticalCenter }
+                        text: pickedOne.modelData.split("/").pop()
+                        elide: Text.ElideMiddle
+                        color: Theme.fg
+                        font { family: Theme.font; pixelSize: 13 }
+                    }
+                    Rectangle {
+                        anchors { right: parent.right; top: parent.top; margins: 4 }
+                        width: 22; height: 22; radius: 11
+                        color: Qt.alpha(Theme.bgDark, 0.8)
+                        Text { anchors.centerIn: parent; text: "󰅖"; color: Theme.fg; font { family: Theme.font; pixelSize: 12 } }
+                    }
+                    TapHandler {
+                        onTapped: {
+                            const all = win.attached.slice()
+                            all.splice(pickedOne.index, 1)
+                            win.attached = all
+                        }
+                    }
+                }
+            }
+            // pictures to send with it: the phone's chooser (the pictures, or the folders)
+            Rectangle {
+                id: attachBtn
+                anchors { left: parent.left; leftMargin: 8; bottom: parent.bottom; bottomMargin: 10 }
+                width: 40; height: 40; radius: 20
+                color: attachTap.pressed ? Theme.line : "transparent"
+                Text { anchors.centerIn: parent; text: "󰁦"; color: Theme.muted; font { family: Theme.font; pixelSize: 20 } }
+                TapHandler { id: attachTap; onTapped: picker.open(qsTr("Send with the message"), true, false, ["image/*"]) }
+            }
             TextInput {
                 id: body
-                anchors { left: parent.left; leftMargin: 18; right: sendBtn.left; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                anchors { left: attachBtn.right; leftMargin: 6; right: sendBtn.left; rightMargin: 10
+                          verticalCenter: sendBtn.verticalCenter }
                 color: Theme.fg; font { family: Theme.font; pixelSize: 16 }
                 wrapMode: TextInput.Wrap
                 Text { visible: parent.text === ""; text: qsTr("Message"); color: Theme.muted; font: parent.font }
             }
             Rectangle {
                 id: sendBtn
-                anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+                anchors { right: parent.right; rightMargin: 12; bottom: parent.bottom; bottomMargin: 10 }
                 width: 56; height: 40; radius: 20
                 // (a new one: to what is typed if it is a number; a name is for picking a contact)
                 readonly property string to: win.open !== "" ? win.open
                     : /^\+?[0-9 -]{3,}$/.test(win.compose.trim()) ? win.compose.trim().replace(/[ -]/g, "") : ""
-                enabled: body.text !== "" && to !== ""
+                enabled: (body.text !== "" || win.attached.length > 0) && to !== ""
                 color: enabled ? Theme.accent : Theme.line
                 Text { anchors.centerIn: parent; text: qsTr("Send"); color: Theme.bg; font { family: Theme.font; pixelSize: 13; bold: true } }
                 TapHandler {
                     onTapped: {
                         if (!sendBtn.enabled) return
-                        tel.sendMessage(sendBtn.to, body.text)
+                        if (win.attached.length > 0)
+                            tel.sendPictures(sendBtn.to, body.text, win.attached)
+                        else
+                            tel.sendMessage(sendBtn.to, body.text)
+                        win.attached = []
                         if (win.compose !== "") { win.open = sendBtn.to; win.compose = "" }
                         body.text = ""
                         win.reload()

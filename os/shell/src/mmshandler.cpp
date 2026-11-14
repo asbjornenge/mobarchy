@@ -85,12 +85,16 @@ void MmsHandler::messageReceived(const QString &recId, const QString &, const QS
 
 void MmsHandler::messageSendStateChanged(const QString &recId, int state, const QString &details)
 {
+    // 0 encoding, 1 too big, 2 sending, 3 deferred (tried again by the engine), 4 no space,
+    // 5 could not be sent, 6 refused by the operator
     qCInfo(lcMms) << "MMS" << recId << "send state" << state << details;
+    m_telephony->mmsSendState(recId, state, details);
 }
 
 void MmsHandler::messageSent(const QString &recId, const QString &)
 {
     qCInfo(lcMms) << "MMS" << recId << "sent";
+    m_telephony->mmsSent(recId);
 }
 
 void MmsHandler::readReportSendStatus(const QString &, int) {}

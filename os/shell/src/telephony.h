@@ -94,6 +94,12 @@ public:
     Q_INVOKABLE void sendTones(const QString &tones);  // DTMF while in a call
 
     Q_INVOKABLE void sendMessage(const QString &to, const QString &text);
+    // A message with pictures (or other files) to send: an MMS (ADR 0055). The files are
+    // copied beside the messages; the MMS engine makes them small enough and sends.
+    Q_INVOKABLE void sendPictures(const QString &to, const QString &text, const QStringList &files);
+    // A picture that came (or went) with a message, kept among the owner's pictures
+    // (Pictures/Messages): the path it got, "" if it could not be kept.
+    Q_INVOKABLE QString savePicture(const QString &path);
     // the SMS threads: { number: [{text, incoming, time, id, status}] } (from messages.json,
     // ADR 0031). An outgoing one has an id and a status: "sending", "sent" or "failed"; the
     // failed (and those still sending when the shell stopped) are sent again once the phone
@@ -107,6 +113,9 @@ public:
     // id it is kept under), could not be fetched, or is here with its parts (file, type).
     QString mmsNotified(const QString &from, const QString &subject, const QString &location);
     void mmsReceiveState(const QString &id, bool failed);
+    // (the engine's word on a message being sent: its record number)
+    void mmsSendState(const QString &rec, int state, const QString &details);
+    void mmsSent(const QString &rec);
     void mmsReceived(const QString &id, const QString &from, const QString &subject, uint date,
                      const QList<QPair<QString, QString>> &parts);
 

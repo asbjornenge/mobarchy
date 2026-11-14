@@ -59,6 +59,7 @@ qt_add_qml_module(mobarchy-shell
         src/filechooser.cpp src/filechooser.h
         src/hotspot.cpp src/hotspot.h
         src/mmshandler.cpp src/mmshandler.h
+        src/fileportal.cpp src/fileportal.h
         src/torch.cpp src/torch.h
         src/fingerprint.cpp src/fingerprint.h
         src/iconprovider.h

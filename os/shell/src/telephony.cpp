@@ -24,6 +24,7 @@
 #include <QSaveFile>
 #include <QUuid>
 #include <QLoggingCategory>
+#include <QMimeDatabase>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -795,7 +796,9 @@ void Telephony::resendUnsent()
             const bool stale = status == QLatin1String("sending") && !m_sending.values().contains(id)
                                && (!m_resentThisSession
                                    || now - msg.value(QStringLiteral("time")).toLongLong() > 300);
-            if (id.isEmpty() || msg.value(QStringLiteral("incoming")).toBool()
+            // (an MMS is the MMS engine's to send and to try again: not sent as an SMS)
+            if (id.isEmpty() || id.startsWith(QLatin1String("mms-"))
+                || msg.value(QStringLiteral("incoming")).toBool()
                 || (status != QLatin1String("failed") && !stale)
                 || msg.value(QStringLiteral("tries"), 0).toInt() >= 5)
                 continue;
@@ -950,6 +953,127 @@ QString Telephony::mmsNotified(const QString &from, const QString &subject, cons
         return id;
     storeMessage(from, subject, true, id, QStringLiteral("receiving"));
     return id;
+}
+
+namespace {
+const QString MmsEngine = QStringLiteral("org.nemomobile.MmsEngine");
+// (an outgoing message's record with the engine is a number; with the messages, this and it)
+const QString MmsOut = QStringLiteral("mms-out-");
+
+struct MmsOutPart {
+    QString file, contentType, contentId;
+};
+QDBusArgument &operator<<(QDBusArgument &a, const MmsOutPart &p)
+{
+    a.beginStructure();
+    a << p.file << p.contentType << p.contentId;
+    a.endStructure();
+    return a;
+}
+const QDBusArgument &operator>>(const QDBusArgument &a, MmsOutPart &p)
+{
+    a.beginStructure();
+    a >> p.file >> p.contentType >> p.contentId;
+    a.endStructure();
+    return a;
+}
+
+QString mmsDir(const QString &id)
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/mobarchy/mms/") + id;
+}
+} // namespace
+Q_DECLARE_METATYPE(MmsOutPart)
+
+void Telephony::sendPictures(const QString &to, const QString &text, const QStringList &files)
+{
+    qCInfo(lcTel) << "MMS to" << to << "with" << files.size() << "files";
+    if (to.isEmpty() || files.isEmpty()) {
+        emit failed(tr("Send message"), to.isEmpty() ? tr("no number") : tr("nothing to send"));
+        return;
+    }
+    qDBusRegisterMetaType<MmsOutPart>();
+    qDBusRegisterMetaType<QList<MmsOutPart>>();
+    // (a number of its own for the engine, and not one used before: the time, to a tenth)
+    const int rec = int((QDateTime::currentMSecsSinceEpoch() / 100) & 0x7fffffff);
+    const QString id = MmsOut + QString::number(rec);
+    const QString dir = mmsDir(id);
+    QDir().mkpath(dir);
+    QJsonArray attachments;
+    QList<MmsOutPart> parts;
+    QMimeDatabase mimes;
+    int n = 0;
+    for (const QString &file : files) {
+        const QFileInfo info(file);
+        // (kept beside the messages: the thread shows them when the original is gone; a
+        // name of its own each, two pictures from two folders may share one)
+        const QString kept = dir + QStringLiteral("/%1-").arg(++n) + info.fileName();
+        if (!QFile::copy(file, kept)) {
+            qCWarning(lcTel) << "MMS: could not read" << file;
+            continue;
+        }
+        const QString type = mimes.mimeTypeForFile(kept).name();
+        attachments.append(QJsonObject{{QStringLiteral("path"), kept}, {QStringLiteral("type"), type}});
+        parts.append({kept, type, QString()});
+    }
+    if (parts.isEmpty()) {
+        QDir(dir).removeRecursively();
+        emit failed(tr("Send message"), tr("the files could not be read"));
+        return;
+    }
+    if (!text.trimmed().isEmpty()) {
+        QFile f(dir + QStringLiteral("/text.txt"));
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(text.toUtf8());
+            f.close();
+            parts.prepend({f.fileName(), QStringLiteral("text/plain;charset=utf-8"), QString()});
+        }
+    }
+    storeMessage(to, text, false, id, QStringLiteral("sending"));
+    changeMessage(id, [&](QJsonObject &m) { m[QStringLiteral("attachments")] = attachments; });
+
+    QDBusMessage m = QDBusMessage::createMethodCall(MmsEngine, QStringLiteral("/"), MmsEngine, QStringLiteral("sendMessage"));
+    m << rec << QString() << QStringList{to} << QStringList() << QStringList() << QString() << uint(0)
+      << QVariant::fromValue(parts);
+    auto *w = new QDBusPendingCallWatcher(bus().asyncCall(m), this);
+    connect(w, &QDBusPendingCallWatcher::finished, this, [this, to, text, id](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        if (w->isError()) {
+            qCWarning(lcTel) << "MMS not sent:" << w->error().message();
+            setMessageStatus(id, QStringLiteral("failed"));
+            emit messageNotSent(to, text);
+        }
+    });
+}
+
+void Telephony::mmsSendState(const QString &rec, int state, const QString &details)
+{
+    // (1 too big even made smaller, 4 no room on the phone, 5 could not be sent, 6 refused)
+    if (state == 1 || state >= 4) {
+        qCWarning(lcTel) << "MMS" << rec << "not sent: state" << state << details;
+        setMessageStatus(MmsOut + rec, QStringLiteral("failed"));
+    }
+}
+
+void Telephony::mmsSent(const QString &rec)
+{
+    setMessageStatus(MmsOut + rec, QStringLiteral("sent"));
+}
+
+QString Telephony::savePicture(const QString &path)
+{
+    const QFileInfo from(path);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + QStringLiteral("/Messages");
+    if (!from.isFile() || !QDir().mkpath(dir))
+        return {};
+    // (its own name; one of that name there already, and not this picture: a number added)
+    QString to = dir + u'/' + from.fileName();
+    for (int n = 2; QFileInfo::exists(to); ++n) {
+        if (QFileInfo(to).size() == from.size())
+            return to;      // (kept before)
+        to = dir + u'/' + from.completeBaseName() + QStringLiteral("-%1.").arg(n) + from.suffix();
+    }
+    return QFile::copy(path, to) ? to : QString();
 }
 
 void Telephony::mmsReceiveState(const QString &id, bool failed)
