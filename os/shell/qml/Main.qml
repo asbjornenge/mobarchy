@@ -301,6 +301,15 @@ QtObject {
         if (pinLock.hasPin && (!pinLock.givenSinceBoot || pinLock.wasLocked))
             lock()
     }
+    // The keyring shut again while the phone runs (its daemon started anew): as after a
+    // start, locked until the PIN is given, which is what opens it.
+    readonly property Connections keyringShut: Connections {
+        target: shell.pinLock
+        function onGivenSinceBootChanged() {
+            if (shell.pinLock.hasPin && !shell.pinLock.givenSinceBoot && !shell.lockScreen.shown)
+                shell.lock()
+        }
+    }
     readonly property Connections hasPinKnown: Connections {
         target: shell.pinLock
         function onHasPinChanged() { shell.lockAtStart() }

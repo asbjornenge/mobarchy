@@ -7,7 +7,10 @@
 #include <QDBusMessage>
 #include <QDBusMetaType>
 #include <QDBusObjectPath>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDBusReply>
+#include <QDBusServiceWatcher>
 #include <QDBusVariant>
 #include <QCoreApplication>
 #include <QDir>
@@ -124,6 +127,18 @@ PinLock::PinLock(QObject *parent)
     // (the runtime directory goes with the session: a restart starts without)
     m_givenSinceBoot = QFile::exists(runtimeDir() + QStringLiteral("/pin-given"));
     m_wasLocked = QFile::exists(runtimeDir() + QStringLiteral("/locked"));
+    // The keyring's daemon started again (it fell over one night, 2026-11-13) has its
+    // keyring locked, and only the PIN opens it (the lock's PAM service): the PIN is not
+    // "given" any more, so the next unlock asks for it and a finger is not enough. Left
+    // as it was, the phone opened by finger for a day with the accounts' passwords out of
+    // reach ("the keyring is locked" in Mail).
+    auto *secrets = new QDBusServiceWatcher(Secrets, QDBusConnection::sessionBus(),
+                                            QDBusServiceWatcher::WatchForRegistration, this);
+    connect(secrets, &QDBusServiceWatcher::serviceRegistered, this, [this] {
+        QTimer::singleShot(1500, this, &PinLock::checkKeyring);     // (its collections: a moment)
+    });
+    if (m_givenSinceBoot)
+        QTimer::singleShot(0, this, &PinLock::checkKeyring);
     QDBusReply<QDBusObjectPath> user = QDBusConnection::systemBus().call(
         QDBusMessage::createMethodCall(Accounts, QStringLiteral("/org/freedesktop/Accounts"), Accounts,
                                        QStringLiteral("FindUserById"))
@@ -219,6 +234,26 @@ void PinLock::verify(const QString &pin)
 QString PinLock::runtimeDir()
 {
     return QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation) + QStringLiteral("/mobarchy");
+}
+
+void PinLock::checkKeyring()
+{
+    if (!m_givenSinceBoot)
+        return;
+    auto *watch = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(
+        QDBusMessage::createMethodCall(Secrets, SecretsPath + QStringLiteral("/collection/login"),
+                                       QStringLiteral("org.freedesktop.DBus.Properties"), QStringLiteral("Get"))
+        << QStringLiteral("org.freedesktop.Secret.Collection") << QStringLiteral("Locked")), this);
+    connect(watch, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *w) {
+        w->deleteLater();
+        const QDBusPendingReply<QDBusVariant> reply = *w;
+        // (no answer, or no such keyring: nothing is known to be locked)
+        if (reply.isError() || !reply.value().variant().toBool() || !m_givenSinceBoot)
+            return;
+        QFile::remove(runtimeDir() + QStringLiteral("/pin-given"));
+        m_givenSinceBoot = false;
+        emit givenSinceBootChanged();
+    });
 }
 
 void PinLock::setGiven()

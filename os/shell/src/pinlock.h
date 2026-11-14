@@ -56,6 +56,7 @@ signals:
     void changed(bool ok, const QString &error);
 
 private:
+    void checkKeyring();
     // PAM runs in a thread (it may take a moment); done() gets the result on this thread.
     void check(const QString &pin, std::function<void(bool)> done);
     void counted(bool ok);
