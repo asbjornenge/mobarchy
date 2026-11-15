@@ -1051,7 +1051,17 @@ void Telephony::mmsSendState(const QString &rec, int state, const QString &detai
     // (1 too big even made smaller, 4 no room on the phone, 5 could not be sent, 6 refused)
     if (state == 1 || state >= 4) {
         qCWarning(lcTel) << "MMS" << rec << "not sent: state" << state << details;
-        setMessageStatus(MmsOut + rec, QStringLiteral("failed"));
+        // (why, for the thread to say: what the engine found, or the operator's own words,
+        // "2509:Invalid originator data")
+        const QString why = state == 1 ? tr("it is too big for the operator, also made smaller")
+                            : state == 4 ? tr("the phone has no room for it")
+                            : state == 6 ? tr("the operator refused it") : tr("it did not get through");
+        const QString said = details.section(u':', 1).trimmed().isEmpty() ? details.trimmed()
+                                                                         : details.section(u':', 1).trimmed();
+        changeMessage(MmsOut + rec, [&](QJsonObject &m) {
+            m[QStringLiteral("status")] = QStringLiteral("failed");
+            m[QStringLiteral("error")] = said.isEmpty() ? why : QStringLiteral("%1 (%2)").arg(why, said);
+        });
     }
 }
 

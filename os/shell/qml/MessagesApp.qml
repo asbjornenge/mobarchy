@@ -400,15 +400,29 @@ Window {
                 Text {
                     anchors.right: parent.right
                     anchors.rightMargin: 6
+                    width: thread.width - 12
+                    horizontalAlignment: Text.AlignRight
+                    wrapMode: Text.Wrap
                     visible: message.status === "sending" || message.status === "failed"
                     text: message.status === "sending" ? qsTr("Sending…")
-                          : (message.modelData.attachments ?? []).length > 0 ? qsTr("The picture message was not sent")
+                          : (message.modelData.attachments ?? []).length > 0
+                            ? ((message.modelData.error ?? "") !== ""
+                               ? qsTr("The picture message was not sent: %1").arg(message.modelData.error)
+                               : qsTr("The picture message was not sent"))
                           : qsTr("Not sent: it goes again when there is a network")
                     color: message.status === "failed" ? Theme.red : Theme.muted
                     font { family: Theme.font; pixelSize: 12 }
                 }
             }
-            onCountChanged: positionViewAtEnd()
+            // At the newest, and kept there as pictures above it come in and take their
+            // room (they are read after the thread is laid out: the newest slid out of sight,
+            // and with it whether it was sent), until the owner goes up to read.
+            property bool pinned: true
+            onCountChanged: { pinned = true; positionViewAtEnd() }
+            onModelChanged: { pinned = true; positionViewAtEnd() }
+            onMovementEnded: pinned = atYEnd
+            onContentHeightChanged: if (pinned) Qt.callLater(positionViewAtEnd)
+            onHeightChanged: if (pinned) Qt.callLater(positionViewAtEnd)
         }
 
         // composer
