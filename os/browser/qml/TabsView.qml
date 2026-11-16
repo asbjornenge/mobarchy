@@ -82,6 +82,24 @@ Rectangle {
         // (a picture of the page: about a phone screen's shape)
         cellHeight: cellWidth * 1.6
         model: view.tabs.length
+        // A tab closed: the cards are laid out anew (their number is the model), from the
+        // top. The view stays where it was looked at, as far as there still are cards there:
+        // it jumped to the top, the tab beside the one closed far out of sight.
+        property real keepY: -1
+        function closeHere(index) {
+            keepY = contentY
+            view.close(index)
+        }
+        onCountChanged: {
+            if (keepY < 0)
+                return
+            const y = keepY
+            keepY = -1
+            Qt.callLater(() => {
+                grid.forceLayout()
+                grid.contentY = Math.max(0, Math.min(y, grid.contentHeight - grid.height))
+            })
+        }
         maximumFlickVelocity: Theme.flickVelocity
         flickDeceleration: Theme.flickDeceleration
         delegate: Item {
@@ -153,7 +171,7 @@ Rectangle {
                     anchors { right: parent.right; top: parent.top; margins: 10 }
                     text: "󰅖"; color: Theme.muted
                     font { family: Theme.font; pixelSize: 20 }
-                    MouseArea { anchors { fill: parent; margins: -14 } onClicked: view.close(cell.index) }
+                    MouseArea { anchors { fill: parent; margins: -14 } onClicked: grid.closeHere(cell.index) }
                 }
             }
         }
