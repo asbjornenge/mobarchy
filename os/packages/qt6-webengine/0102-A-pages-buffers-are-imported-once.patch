@@ -1,0 +1,157 @@
+From: Mobarchy <noreply@mobarchy.invalid>
+Subject: [PATCH] A page's buffers are imported once, not for every frame
+
+QtWebEngine hands a page's frame to Qt Quick as a dma-buf, which the scene graph's render
+thread imports as a texture (an EGLImage, glEGLImageTargetTexture2DOES). It did so anew for
+every frame, and threw texture and image away a frame later (swapFrame()), though the
+buffers are three and go round.
+
+On a phone (Pixel 9 Pro Fold: Mali-G715, Panthor, 120 Hz, 3x) a page scrolled in waves, a
+flung one too, where Chromium itself scrolls it smoothly. Measured there: while scrolling,
+the GUI thread waited on a lock for about a quarter of the time, in stretches of 60 to
+80 ms, with the render thread in the GPU's driver meanwhile; and the engine's own trace
+shows touch events taking up to 206 ms to reach the browser's main thread (which in
+QtWebEngine is the GUI thread, and is what ticks a fling and forwards touches).
+
+Each buffer's import is now kept with the buffer (Buffer::keptTexture) and used again when
+the buffer is shown again. It is deleted when the buffer goes (on the render thread:
+deferred there if the buffer went on another, as a resize does) or when the scene graph
+lets go of its resources. Only the EGL dma-buf path is changed.
+
+---
+--- a/src/core/compositor/native_skia_output_device.h
++++ b/src/core/compositor/native_skia_output_device.h
+@@ -127,6 +127,9 @@
+         viz::SharedImageFormat sharedImageFormat() const { return m_skiaRepresentation->format(); }
+ 
+         std::function<void()> textureCleanupCallback;
++        // The GL texture this buffer was imported as, kept for as long as the buffer lives
++        // (0: none, or an import that is made anew for every frame). See texture().
++        unsigned int keptTexture = 0;
+ 
+     private:
+         void createSkImageOnGPUThread();
+@@ -164,6 +167,12 @@
+     friend class NativeSkiaOutputDevice::Buffer;
+ 
+     void SwapBuffersFinished();
++    // Textures kept with a buffer that went away on another thread than the one that may
++    // delete them: deleted at the next swapFrame() or releaseResources().
++    void deferCleanup(std::function<void()> cleanup);
++    void runDeferredCleanups();
++    QMutex m_cleanupMutex;
++    std::vector<std::function<void()>> m_deferredCleanups;
+ 
+     bool m_requiresAlpha;
+     gpu::SharedImageFactory *const m_factory;
+--- a/src/core/compositor/native_skia_output_device.cpp
++++ b/src/core/compositor/native_skia_output_device.cpp
+@@ -176,10 +176,30 @@
+             m_readyWithTexture = true;
+             m_frontBuffer->beginPresent();
+         }
+-        if (m_middleBuffer)
++        // (a kept import stays with its buffer: it is shown again two frames on)
++        if (m_middleBuffer && !m_middleBuffer->keptTexture)
+             m_middleBuffer->freeTexture();
+         m_gpuTaskRunner.reset();
+     }
++    locker.unlock();
++    runDeferredCleanups();
++}
++
++void NativeSkiaOutputDevice::deferCleanup(std::function<void()> cleanup)
++{
++    QMutexLocker locker(&m_cleanupMutex);
++    m_deferredCleanups.push_back(std::move(cleanup));
++}
++
++void NativeSkiaOutputDevice::runDeferredCleanups()
++{
++    std::vector<std::function<void()>> cleanups;
++    {
++        QMutexLocker locker(&m_cleanupMutex);
++        cleanups.swap(m_deferredCleanups);
++    }
++    for (auto &cleanup : cleanups)
++        cleanup();
+ }
+ 
+ void NativeSkiaOutputDevice::waitForTexture()
+@@ -198,13 +218,25 @@
+ 
+ bool NativeSkiaOutputDevice::hasResources()
+ {
+-    return m_frontBuffer && m_frontBuffer->textureCleanupCallback;
++    QMutexLocker locker(&m_mutex);
++    for (const auto *buffer : { m_frontBuffer.get(), m_middleBuffer.get(), m_backBuffer.get() }) {
++        if (buffer && buffer->textureCleanupCallback)
++            return true;
++    }
++    QMutexLocker cleanupLocker(&m_cleanupMutex);
++    return !m_deferredCleanups.empty();
+ }
+ 
+ void NativeSkiaOutputDevice::releaseResources()
+ {
+-    if (m_frontBuffer)
+-        m_frontBuffer->freeTexture();
++    {
++        QMutexLocker locker(&m_mutex);
++        for (auto *buffer : { m_frontBuffer.get(), m_middleBuffer.get(), m_backBuffer.get() }) {
++            if (buffer)
++                buffer->freeTexture();
++        }
++    }
++    runDeferredCleanups();
+ }
+ 
+ bool NativeSkiaOutputDevice::textureIsFlipped()
+@@ -248,6 +280,12 @@
+ {
+     // FIXME: Can't be called in case of threaded rendering with unexposed window.
+     //DCHECK(!textureCleanupCallback);
++    // A kept import outlives the frames it was shown in, and this may not be the thread its
++    // texture can be deleted on (a resize takes the buffers away on the GPU thread).
++    if (textureCleanupCallback && keptTexture) {
++        m_parent->deferCleanup(std::move(textureCleanupCallback));
++        textureCleanupCallback = nullptr;
++    }
+     if (textureCleanupCallback)
+         qWarning("NativeSkiaOutputDevice: Leaking graphics resources.");
+ 
+@@ -449,6 +487,7 @@
+         textureCleanupCallback();
+         textureCleanupCallback = nullptr;
+     }
++    keptTexture = 0;
+ }
+ 
+ void NativeSkiaOutputDevice::Buffer::createFence()
+--- a/src/core/compositor/native_skia_output_device_opengl.cpp
++++ b/src/core/compositor/native_skia_output_device_opengl.cpp
+@@ -297,7 +297,15 @@
+ #endif // BUILDFLAG(IS_OZONE_X11) && QT_CONFIG(xcb_glx_plugin)
+ 
+ #if QT_CONFIG(egl)
+-        if (OzoneUtilQt::usingEGL()) {
++        // The buffers go round (three of them): each is imported once and the texture kept
++        // with it. Imported anew for every frame (an EGLImage made of the dma-buf, a
++        // texture, both thrown away a frame later), the render thread spent tens of
++        // milliseconds in the GPU's driver now and then (Panthor, a Mali-G715), with the GUI
++        // thread waiting for it: the thread that ticks a fling and forwards touches. A page
++        // scrolled in waves.
++        if (OzoneUtilQt::usingEGL() && m_frontBuffer->keptTexture) {
++            glTexture = m_frontBuffer->keptTexture;
++        } else if (OzoneUtilQt::usingEGL()) {
+             qCDebug(lcWebEngineCompositor, "EGL: Importing NativePixmap into GL Texture.");
+ 
+             EGLHelper *eglHelper = EGLHelper::instance();
+@@ -350,6 +358,7 @@
+                 cleanupContext.deleteTexture(glTexture);
+                 eglFun->eglDestroyImage(eglDisplay, eglImage);
+             };
++            m_frontBuffer->keptTexture = glTexture;
+         }
+ #endif // QT_CONFIG(egl)
+     } else {

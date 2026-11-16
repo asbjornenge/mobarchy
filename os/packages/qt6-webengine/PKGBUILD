@@ -2,8 +2,10 @@
 # Mihelich) plus Mobarchy's patches: Chromium draws in step with the display (0100-..., see
 # it; without it, pages scroll at a free-running 60 Hz on a 120 Hz panel and judder), and V8
 # has write barriers as in Chromium (0101-...; without them, a page animated on its main
-# thread is never garbage collected and grows until the memory runs out). Drop this package
-# once both are in Qt.
+# thread is never garbage collected and grows until the memory runs out), and a page's
+# buffers are imported as textures once, not for every frame (0102-...; on the phone a page
+# scrolled in waves while Chromium itself scrolled it smoothly: "somewhat better" with it).
+# Drop this package once all three are in Qt.
 #
 # Built on a PC, cross-compiled (Chromium under qemu-user would take days, and on the phone
 # it cooks the phone): ./cross-build. This PKGBUILD then only packages the cross-built tree
@@ -13,7 +15,7 @@
 pkgname=qt6-webengine
 _pkgver=6.11.2
 pkgver=${_pkgver/-/}
-pkgrel=1.3
+pkgrel=1.4
 _chromium=
 arch=(aarch64)
 url='https://www.qt.io'
@@ -93,7 +95,8 @@ source=(git+https://github.com/qt/$_pkgfn#tag=v$pkgver
         0001-ARM-toolchain-fixes.patch
         0002-Run-blink-bindings-generation-single-threaded.patch
         0100-Chromium-draws-in-step-with-the-Qt-window.patch
-        0101-V8-with-write-barriers.patch)
+        0101-V8-with-write-barriers.patch
+        0102-A-pages-buffers-are-imported-once.patch)
 sha256sums=('056f15a095db905f60034b6c58f332843d46b01c8a8b12c00dcac2e0ef8c69a2'
             'SKIP'
             'a9dd73d2772b117aaae3ce9d4278796ddb3784131abfa78f1582d950518f72ce'
@@ -108,6 +111,7 @@ _patch() {
   cd "$src"
   patch -p1 -i "$patches"/0001-disable-libyuv-neon.patch
   patch -p1 -i "$patches"/0100-Chromium-draws-in-step-with-the-Qt-window.patch
+  patch -p1 -i "$patches"/0102-A-pages-buffers-are-imported-once.patch
   cd src/3rdparty
   sed -i 's/"-Wno-unused-function",/"-Wno-unused-function", "-Wno-incompatible-pointer-types",/' chromium/third_party/xnnpack/BUILD.gn
   patch -p1 -i "$patches"/0001-ARM-toolchain-fixes.patch
