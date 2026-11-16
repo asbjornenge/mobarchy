@@ -422,8 +422,11 @@ SP<CEventLoopTimer>          g_holdTimer;
 SP<Config::Values::CIntValue> g_holdMs;
 constexpr double HoldSlop = 14;     // logical px a held finger may wander
 
+void mendTextInputs();
+
 void touchDown(const ITouch::SDownEvent& e)
 {
+    mendTextInputs();
     g_fingers.insert(e.touchID);
     g_heldId.reset();
     g_hold.reset();
@@ -507,6 +510,27 @@ void textInputMade(WP<CTextInputV3> made)
     g_pInputManager->m_relay.onKeyboardFocus(focus);
 }
 
+// The same, found broken in other ways than a text input made late: Hyprland enters an app's
+// text inputs only when the keyboard's focus *changes* to its surface, and takes them off it
+// when the surface is unmapped. A window that is unmapped and mapped again with the focus
+// still its own (Qt's, when the screen it was on goes: the phone folded or unfolded) is not
+// entered again, and neither is anything while no input method was there. The owner then
+// types in a field that "is not there" (2026-11-16, on the inner screen, once more) until
+// he goes to another app and back. So whenever the owner does something (a touch, a key, a
+// click) or the windows or screens change, it is looked at: the surface with the focus has
+// no text input on it and there is an input method: the focus is given again, which enters
+// what the app has. An app with no text input at all: nothing comes of it, and nothing is
+// sent.
+void mendTextInputs()
+{
+    const auto focus = Desktop::focusState()->surface();
+    auto&      relay = g_pInputManager->m_relay;
+    if (!focus || relay.m_inputMethod.expired() || relay.getFocusedTextInput())
+        return;
+    relay.onKeyboardFocus(nullptr);
+    relay.onKeyboardFocus(focus);
+}
+
 } // namespace
 
 APICALL EXPORT std::string PLUGIN_API_VERSION()
@@ -548,6 +572,13 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
         Event::bus()->m_events.render.pre.listen([](PHLMONITOR m) { pre(m); }),
         Event::bus()->m_events.monitor.preCommit.listen([](PHLMONITOR m) { firstBuffer(m); }),
         PROTO::textInputV3->m_events.newTextInput.listen([](WP<CTextInputV3> ti) { textInputMade(ti); }),
+        Event::bus()->m_events.input.keyboard.key.listen([](const IKeyboard::SKeyEvent& e, Event::SCallbackInfo&) {
+            if (e.state == WL_KEYBOARD_KEY_STATE_PRESSED)
+                mendTextInputs();
+        }),
+        Event::bus()->m_events.input.mouse.button.listen([](const IPointer::SButtonEvent&, Event::SCallbackInfo&) { mendTextInputs(); }),
+        Event::bus()->m_events.window.open.listen([](PHLWINDOW) { mendTextInputs(); }),
+        Event::bus()->m_events.window.active.listen([](PHLWINDOW, Desktop::eFocusReason) { mendTextInputs(); }),
         Event::bus()->m_events.input.touch.down.listen([](const ITouch::SDownEvent& e, Event::SCallbackInfo&) { touchDown(e); }),
         Event::bus()->m_events.input.touch.motion.listen([](const ITouch::SMotionEvent& e, Event::SCallbackInfo&) { touchMotion(e); }),
         Event::bus()->m_events.input.touch.up.listen([](const ITouch::SUpEvent& e, Event::SCallbackInfo&) { touchUp(e.touchID); }),
