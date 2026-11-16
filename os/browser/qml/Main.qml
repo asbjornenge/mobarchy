@@ -300,7 +300,9 @@ Window {
         t.destroy()
         if (!tabs.length)
             newTab(homeUrl)
-        index = Math.min(index, tabs.length - 1)
+        // (one before the tab in front closed: the tab in front is one place down, and
+        // still in front; left as it was, the next tab took its place unasked)
+        index = Math.max(0, Math.min(i < index ? index - 1 : index, tabs.length - 1))
         publish()
     }
     function load(text) {

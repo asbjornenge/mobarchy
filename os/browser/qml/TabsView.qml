@@ -73,6 +73,38 @@ Rectangle {
         return Qt.rect(p.x, p.y, cell.thumb.width, cell.thumb.height)
     }
 
+    // the cards: one for each tab, in the tabs' order (what a card shows is its tab's, by
+    // its place)
+    ListModel { id: cards }
+    property var carded: []
+    onTabsChanged: sync()
+    Component.onCompleted: sync()
+    function sync() {
+        const was = carded, now = tabs
+        const same = (a, b) => a.length === b.length && a.every((t, k) => t === b[k])
+        if (same(was, now))
+            return
+        carded = now.slice()
+        // one gone: its card out
+        if (was.length === now.length + 1) {
+            let i = 0
+            while (i < now.length && was[i] === now[i])
+                i++
+            if (same(was.slice(i + 1), now.slice(i))) {
+                cards.remove(i)
+                return
+            }
+        }
+        // one more at the end: a card for it
+        if (now.length === was.length + 1 && same(was, now.slice(0, was.length))) {
+            cards.append({ card: 0 })
+            return
+        }
+        cards.clear()
+        for (let k = 0; k < now.length; k++)
+            cards.append({ card: 0 })
+    }
+
     GridView {
         id: grid
         anchors { fill: parent; margins: 12; bottomMargin: 88 }
@@ -81,31 +113,41 @@ Rectangle {
         cellWidth: width / (width > 700 ? 3 : 2)
         // (a picture of the page: about a phone screen's shape)
         cellHeight: cellWidth * 1.6
-        model: view.tabs.length
-        // A tab closed: the cards are laid out anew (their number is the model), from the
-        // top. The view stays where it was looked at, as far as there still are cards there:
-        // it jumped to the top, the tab beside the one closed far out of sight.
-        property real keepY: -1
-        function closeHere(index) {
-            keepY = contentY
-            view.close(index)
+        // A card for each tab, kept in step with the tabs one change at a time (view.sync):
+        // a tab closed is a card taken out, which goes small and away while the ones after it
+        // slide into its place, and the view stays where it was looked at. (With the tabs'
+        // number for a model every card was made anew at each change: no card to see go,
+        // and the view back at the top.)
+        model: cards
+        remove: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "scale"; to: 0.7; duration: 200; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "opacity"; to: 0; duration: 200; easing.type: Easing.OutCubic }
+            }
         }
-        onCountChanged: {
-            if (keepY < 0)
-                return
-            const y = keepY
-            keepY = -1
-            Qt.callLater(() => {
-                grid.forceLayout()
-                grid.contentY = Math.max(0, Math.min(y, grid.contentHeight - grid.height))
-            })
+        removeDisplaced: Transition {
+            NumberAnimation { properties: "x,y"; duration: view.zoomDuration; easing.type: Easing.OutCubic }
+        }
+        add: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "scale"; from: 0.7; to: 1; duration: 200; easing.type: Easing.OutCubic }
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 200; easing.type: Easing.OutCubic }
+            }
         }
         maximumFlickVelocity: Theme.flickVelocity
         flickDeceleration: Theme.flickDeceleration
         delegate: Item {
             id: cell
             required property int index
-            readonly property var tab: view.tabs[index]
+            // (on its way out, closed by its cross: what it showed, kept; its tab is gone)
+            property bool leaving: false
+            property var kept: null
+            readonly property var tab: leaving ? kept : view.tabs[index]
+            function leave() {
+                const t = view.tabs[index]
+                kept = t ? ({ title: t.title, icon: t.icon, url: t.url, shot: t.shot ? ({ url: t.shot.url }) : null }) : null
+                leaving = true
+            }
             readonly property alias thumb: thumb
             width: grid.cellWidth; height: grid.cellHeight
             Rectangle {
@@ -171,7 +213,14 @@ Rectangle {
                     anchors { right: parent.right; top: parent.top; margins: 10 }
                     text: "󰅖"; color: Theme.muted
                     font { family: Theme.font; pixelSize: 20 }
-                    MouseArea { anchors { fill: parent; margins: -14 } onClicked: grid.closeHere(cell.index) }
+                    MouseArea {
+                        anchors { fill: parent; margins: -14 }
+                        onClicked: {
+                            const i = cell.index
+                            cell.leave()
+                            view.close(i)
+                        }
+                    }
                 }
             }
         }
