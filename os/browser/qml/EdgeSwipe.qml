@@ -14,22 +14,35 @@ Item {
     property bool enabled_: true
     // the right edge (forward) instead of the left (back)
     property bool fromRight: false
-    // how far the finger has to come
-    readonly property real far: 90
+    // how far the finger has to come: a thumb's short stroke (it was 90, with a strip of 28
+    // to start in: "a little hard to bring up", the owner, 2026-11-16)
+    readonly property real far: 56
+    // ...or less than that, come fast: a flick in from the edge
+    readonly property real flickFar: 24
+    readonly property real flickSpeed: 700      // px/s inward
 
     x: fromRight ? parent.width - width : 0
     anchors { top: parent.top; bottom: parent.bottom }
-    width: 28
+    // (a finger coming in fast from the bezel is first seen a good way in)
+    width: 40
     // how far the finger has come in
     function inward(t) { return fromRight ? t.startX - t.x : t.x - t.startX }
     readonly property real pulled: finger.pressed ? Math.max(0, inward(finger)) : 0
     readonly property bool enough: enabled_ && pulled >= far
+    // the finger's speed inward as it was last seen moving (it is still when it is lifted)
+    property real speed: 0
 
     MultiPointTouchArea {
         anchors.fill: parent
         maximumTouchPoints: 1
         touchPoints: TouchPoint { id: finger }
-        onReleased: if (edge.enabled_ && edge.inward(finger) >= edge.far) edge.go()
+        onPressed: edge.speed = 0
+        onUpdated: edge.speed = edge.fromRight ? -finger.velocity.x : finger.velocity.x
+        onReleased: {
+            const come = edge.inward(finger)
+            if (edge.enabled_ && (come >= edge.far || (come >= edge.flickFar && edge.speed >= edge.flickSpeed)))
+                edge.go()
+        }
     }
 
     // the bubble, at the finger's height
