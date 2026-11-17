@@ -3,7 +3,7 @@ import QtQuick.Shapes
 
 // Hugin's mark, drawn: the paper plane folded as a raven (the app's icon, org.mobarchy.Mail.svg).
 // `drawn` (0..1) draws it out: its outline first, then its two folds; `flying`, it is whole
-// and on its way: it bobs, and a light runs through its folds. Used where the mail is
+// and a light runs through it, fold by fold (it stays where it is). Used where the mail is
 // pulled down to be fetched.
 Item {
     id: mark
@@ -40,11 +40,6 @@ Item {
         scale: mark.k
         transformOrigin: Item.TopLeft
         preferredRendererType: Shape.CurveRenderer
-        // on its way: up and down a little, nose first
-        transform: Translate {
-            y: mark.flying ? 5 * Math.sin(2 * Math.PI * mark.wave) : 0
-            x: mark.flying ? 3 * Math.cos(2 * Math.PI * mark.wave) : 0
-        }
 
         ShapePath {
             strokeWidth: mark.line
