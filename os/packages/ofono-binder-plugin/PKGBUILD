@@ -4,8 +4,8 @@
 # Build: tools/pkg-build ofono-binder-plugin
 
 pkgname=ofono-binder-plugin
-pkgver=1.1.33
-pkgrel=2
+pkgver=1.1.41
+pkgrel=1
 pkgdesc="oFono plugin for Android's radio HAL over binder"
 arch=(x86_64 aarch64)
 url='https://github.com/mer-hybris/ofono-binder-plugin'

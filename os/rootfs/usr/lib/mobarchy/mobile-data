@@ -24,6 +24,15 @@ interface goes out by it (a routing table of its own: nothing else on the phone 
 there), and the names of the MMS centre and its proxy, those alone, are asked of its name
 servers.
 
+And the modem is kept attached. A modem that has its SIM unlocked and its radio on is to
+find a network by itself; comet's does so with its settings (NV) newly made and not after
+that: radio on, SIM ready, a cell camped on, and "not searching" (CEREG 0,0, CGATT 0) for as
+long as it is left, at every start of the phone or of oFono. Asked to attach (AT+CGATT=1 at
+its AT port, device.toml's at_port) it is registered within the second. Why it does not ask
+itself is not known (2026-11-17: not the order its daemons start in, not "data allowed",
+which oFono now says, not the APN); Android's telephony sees to the attach where this does.
+So while a modem is as described for 20 s, it is asked; again later if that did not do it.
+
 Data goes with the mobile radio: the shell's "Mobile" switch and flight mode turn the
 modem off (Online), and the data with it. Roaming is left as oFono has it (off).
 
@@ -31,8 +40,11 @@ modem off (Online), and the data with it. Roaming is left as oFono has it (off).
 """
 import ipaddress
 import json
+import os
 import subprocess
 import sys
+import time
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -43,6 +55,9 @@ PROVIDERS = "/usr/share/mobile-broadband-provider-info/serviceproviders.xml"
 WANTED = Path("/run/mobarchy/connectivity.json")
 METRIC = "1000"
 RETRY_S = 15
+DEVICE_TOML = Path("/etc/mobarchy/device.toml")
+ATTACH_AFTER_S = 20         # not registered for this long, SIM ready and radio on: asked to attach
+ATTACH_AGAIN_S = (30, 60, 120, 300)     # ...and again, this long after each asking
 
 
 def log(msg: str) -> None:
@@ -148,6 +163,44 @@ class Link:
         log(f"{self.iface}: down")
 
 
+def at_port() -> str:
+    """The modem's AT port, where the device has one ([android] at_port)."""
+    try:
+        return tomllib.loads(DEVICE_TOML.read_text()).get("android", {}).get("at_port", "")
+    except (OSError, tomllib.TOMLDecodeError):
+        return ""
+
+
+def at(port: str, command: str, wait: float = 5.0) -> str:
+    """One AT command at the modem's AT port: its answer's lines but the last (OK, ERROR),
+    joined; "ERROR" if that is what it said, "" for no answer."""
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError as e:
+        log(f"{port}: {e.strerror}")
+        return ""
+    try:
+        try:                    # (what was left unread there)
+            os.read(fd, 4096)
+        except (BlockingIOError, OSError):
+            pass
+        os.write(fd, command.encode() + b"\r")
+        answer, end = b"", time.monotonic() + wait
+        while time.monotonic() < end and b"OK" not in answer and b"ERROR" not in answer:
+            time.sleep(0.1)
+            try:
+                answer += os.read(fd, 4096)
+            except BlockingIOError:
+                pass
+        lines = [ln.strip() for ln in answer.decode(errors="replace").splitlines()]
+        lines = [ln for ln in lines if ln and ln != command]
+        if not lines:
+            return ""
+        return "ERROR" if "ERROR" in lines[-1] else " ".join(lines[:-1]) or "OK"
+    finally:
+        os.close(fd)
+
+
 def host_of(address: str) -> str:
     """The host in an MMS centre's or proxy's address ("http://mmsc.example/path",
     "proxy.example:8080", "10.0.0.1:8080")."""
@@ -235,6 +288,10 @@ class Modem:
         self.mms: dict[str, MmsLink] = {}       # the MMS contexts that are up, by path
         self.mms_watched: set[str] = set()
         self.retry = 0
+        self.idle_since = 0.0       # since when it could be registered and is not (0: it is, or could not)
+        self.asked = 0              # times it was asked to attach, this spell
+        self.ask_at = 0.0
+        self.attach_timer = GLib.timeout_add_seconds(10, self.keep_attached)
         self.subs = [
             bus.signal_subscribe(OFONO, None, "PropertyChanged", path, None, Gio.DBusSignalFlags.NONE,
                                  self.changed, None),
@@ -374,6 +431,51 @@ class Modem:
         elif name in ("Settings", "IPv6.Settings") and self.active:
             self.configure(self.props(self.context, "org.ofono.ConnectionContext"))
 
+    # --- attached ---------------------------------------------------------------------------
+    def could_register(self) -> bool:
+        """SIM in and unlocked, radio on: a modem that should be on a network."""
+        modem = self.props(self.path, "org.ofono.Modem")
+        if not modem.get("Online") or "org.ofono.SimManager" not in modem.get("Interfaces", []):
+            return False
+        sim = self.props(self.path, "org.ofono.SimManager")
+        return bool(sim.get("Present")) and sim.get("PinRequired", "none") == "none"
+
+    def registered(self) -> bool:
+        if "org.ofono.NetworkRegistration" not in self.props(self.path, "org.ofono.Modem").get("Interfaces", []):
+            return False
+        status = self.props(self.path, "org.ofono.NetworkRegistration").get("Status", "")
+        # (searching and denied are the network's or the modem's own doing: left to them)
+        return status in ("registered", "roaming", "searching", "denied")
+
+    def keep_attached(self) -> bool:
+        now = time.monotonic()
+        if not self.could_register() or self.registered():
+            if self.asked and self.idle_since:
+                log(f"{self.path}: on a network")
+            self.idle_since, self.asked = 0.0, 0
+            return True
+        if not self.idle_since:
+            self.idle_since = now
+            self.ask_at = now + ATTACH_AFTER_S
+            return True
+        if now < self.ask_at or self.asked > len(ATTACH_AGAIN_S):
+            return True
+        port = at_port()
+        if not port or not Path(port).exists():
+            return True
+        # (asked only of a modem that says it is not attached: one that is, and still has
+        # no network, has another trouble)
+        state = at(port, "AT+CGATT?")
+        if state.replace(" ", "").endswith("+CGATT:0"):
+            answer = at(port, "AT+CGATT=1", 15)
+            log(f"{self.path}: SIM ready and radio on, and not attached for {int(now - self.idle_since)} s: "
+                f"asked to attach ({answer or 'no answer'})")
+        else:
+            log(f"{self.path}: no network for {int(now - self.idle_since)} s; the modem says {state or 'nothing'}")
+        self.ask_at = now + ATTACH_AGAIN_S[min(self.asked, len(ATTACH_AGAIN_S) - 1)]
+        self.asked += 1
+        return True
+
     def mms_changed(self, _bus, _sender, path, _iface, _signal, params, _data) -> None:
         # (its Settings come before its Active: the way out is there when the MMS engine,
         # which waits for Active, starts)
@@ -415,6 +517,9 @@ class Modem:
     def close(self) -> None:
         for s in self.subs:
             self.bus.signal_unsubscribe(s)
+        if self.attach_timer:
+            GLib.source_remove(self.attach_timer)
+            self.attach_timer = 0
         self.unconfigure()
         for link in self.mms.values():
             link.clear()

@@ -94,3 +94,102 @@ def test_modem_follows_an_mms_context_up_and_down(ran):
     ran.clear()
     modem.mms_follow("/ril_0/context2", {**CONTEXT, "Settings": {}})
     assert modem.mms == {} and "resolvectl revert rmnet1" in ran
+
+
+# --- kept attached -----------------------------------------------------------------------
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+@pytest.fixture
+def modem(monkeypatch, tmp_path):
+    """A modem as oFono would describe it (state: what it says), a clock, and the AT port's
+    answers; what was asked there is in `sent`."""
+    mo = m.Modem.__new__(m.Modem)
+    mo.path, mo.idle_since, mo.asked, mo.ask_at = "/ril_0", 0.0, 0, 0.0
+    mo.state = {"online": True, "present": True, "pin": "none", "status": "unregistered", "cgatt": "0"}
+    mo.sent = []
+
+    def props(path, iface):
+        st = mo.state
+        if iface == "org.ofono.Modem":
+            return {"Online": st["online"], "Interfaces": ["org.ofono.SimManager", "org.ofono.NetworkRegistration"]}
+        if iface == "org.ofono.SimManager":
+            return {"Present": st["present"], "PinRequired": st["pin"]}
+        return {"Status": st["status"]}
+
+    def at(port, command, wait=5.0):
+        mo.sent.append(command)
+        if command == "AT+CGATT?":
+            return f"+CGATT:{mo.state['cgatt']}"
+        mo.state["cgatt"] = "1"
+        return "OK"
+
+    mo.props = props
+    clock = _Clock()
+    port = tmp_path / "at"
+    port.write_text("")
+    monkeypatch.setattr(m, "at", at)
+    monkeypatch.setattr(m, "at_port", lambda: str(port))
+    monkeypatch.setattr(m, "time", clock)
+    monkeypatch.setattr(m, "log", lambda msg: None)
+    mo.clock = clock
+    return mo
+
+
+def test_a_modem_left_unattached_is_asked_after_a_while(modem):
+    modem.keep_attached()
+    modem.clock.now += 10
+    modem.keep_attached()
+    assert modem.sent == []                     # (not yet: it may still find a network itself)
+    modem.clock.now += 11
+    modem.keep_attached()
+    assert modem.sent == ["AT+CGATT?", "AT+CGATT=1"]
+    # registered: nothing more, and the next spell starts anew
+    modem.state["status"] = "registered"
+    modem.clock.now += 100
+    modem.keep_attached()
+    assert modem.sent == ["AT+CGATT?", "AT+CGATT=1"] and modem.asked == 0
+
+
+def test_not_asked_while_it_cannot_register_or_is_at_it(modem):
+    for change in ({"online": False}, {"pin": "pin"}, {"present": False}, {"status": "searching"}, {"status": "denied"}):
+        modem.state.update({"online": True, "present": True, "pin": "none", "status": "unregistered"})
+        modem.state.update(change)
+        modem.idle_since = 0.0
+        for _ in range(6):
+            modem.clock.now += 10
+            modem.keep_attached()
+        assert modem.sent == [], change
+
+
+def test_asked_again_only_later_and_not_for_ever(modem):
+    modem.at_answers = None
+    real = m.at
+
+    def stubborn(port, command, wait=5.0):
+        modem.sent.append(command)
+        return "+CGATT:0" if command == "AT+CGATT?" else "OK"      # (says OK, stays unattached)
+
+    m.at = stubborn
+    try:
+        for _ in range(400):
+            modem.clock.now += 10
+            modem.keep_attached()
+    finally:
+        m.at = real
+    asks = modem.sent.count("AT+CGATT=1")
+    assert asks == len(m.ATTACH_AGAIN_S) + 1
+
+
+def test_an_attached_modem_without_a_network_is_left_alone(modem):
+    modem.state["cgatt"] = "1"
+    for _ in range(5):
+        modem.clock.now += 10
+        modem.keep_attached()
+    assert "AT+CGATT=1" not in modem.sent
