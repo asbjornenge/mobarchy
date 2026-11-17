@@ -394,10 +394,33 @@ void Telephony::checkSimLater()
         if (m_simPresent)
             return;
         lookForSim();
-        if (!m_modem.isEmpty() && m_interfaces.contains(SimIface))
-            refreshSim();
-        else
+        // The modem is asked what it has, not taken to be as it was last heard: its SIM
+        // interface may have come without a word reaching here (told between the modem
+        // being found and its signals being listened for). Taken at its last word, a modem
+        // heard of without that interface was never asked for its SIM again: "No SIM" for
+        // as long as the shell ran, with the card read and waiting for its PIN (2026-11-17,
+        // after a restart of the phone).
+        if (m_modem.isEmpty()) {
             checkSimLater();
+            return;
+        }
+        const QString modem = m_modem;
+        QDBusMessage m = QDBusMessage::createMethodCall(Service, modem, ModemIface, QStringLiteral("GetProperties"));
+        auto *w = new QDBusPendingCallWatcher(bus().asyncCall(m), this);
+        connect(w, &QDBusPendingCallWatcher::finished, this, [this, modem](QDBusPendingCallWatcher *w) {
+            w->deleteLater();
+            QDBusPendingReply<QVariantMap> r = *w;
+            if (modem != m_modem)       // (another modem since: its own asking goes on)
+                return;
+            if (r.isError()) {
+                checkSimLater();
+                return;
+            }
+            m_online = r.value().value(QStringLiteral("Online")).toBool();
+            // (asks the SIM if it is there, and here again if it is not)
+            watchInterfaces(asStringList(r.value().value(QStringLiteral("Interfaces"))));
+            emit changed();
+        });
     });
 }
 
