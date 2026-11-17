@@ -9,7 +9,7 @@ BoardCard {
     required property MediaPlayers player
     required property AppModel apps
 
-    wanted: player.available && (player.title.length > 0 || player.identity.length > 0)
+    wanted: player.showing
     onTapped: if (player.desktopEntry) openApp(player.desktopEntry)
 
     // the position moves on between the player's own updates

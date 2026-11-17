@@ -11,7 +11,7 @@ Rectangle {
     property bool compact: false
     property bool large: false
 
-    visible: player.available && (player.title.length > 0 || player.identity.length > 0)
+    visible: player.showing
     implicitHeight: compact ? 72 : column.implicitHeight + 28
     radius: large ? 24 : 14
     color: large ? Qt.alpha(Theme.panel, 0.85) : Theme.panel

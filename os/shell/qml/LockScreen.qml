@@ -300,7 +300,7 @@ LayerWindow {
         transform: Translate { y: -lock.lift * lock.height * 0.5 }
         opacity: 1 - lock.lift
         large: true
-        visible: !lock.askingPin && player.available && (player.title.length > 0 || player.identity.length > 0)
+        visible: !lock.askingPin && player.showing
         player: lock.media
         onVisibleChanged: if (visible) lock.media.refreshPosition()
     }

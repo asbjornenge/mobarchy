@@ -16,6 +16,11 @@ class MediaPlayers : public QObject
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(bool available READ available NOTIFY changed)
+    // Something to show: a player that plays or has been paused, or that says what it has
+    // (a title). Not a page that announced a player and has never played anything (Chromium
+    // gives every tab one, "Stopped" and empty): the lock screen showed its controls with
+    // nothing to play.
+    Q_PROPERTY(bool showing READ showing NOTIFY changed)
     Q_PROPERTY(QString identity READ identity NOTIFY changed)      // e.g. "Firefox"
     Q_PROPERTY(QString desktopEntry READ desktopEntry NOTIFY changed)
     Q_PROPERTY(QString title READ title NOTIFY changed)
@@ -41,6 +46,11 @@ public:
     QString album() const;
     QString artUrl() const;
     bool playing() const { return active().status == QLatin1String("Playing"); }
+    bool showing() const
+    {
+        return available() && (active().status == QLatin1String("Playing") || active().status == QLatin1String("Paused")
+                               || !title().isEmpty());
+    }
     bool canGoNext() const { return active().canNext; }
     bool canGoPrevious() const { return active().canPrevious; }
     bool canControl() const { return active().canPlay || active().canPause; }
