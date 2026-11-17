@@ -13,7 +13,7 @@ Window {
     id: win
 
     visible: true
-    title: qsTr("Mail")
+    title: "Hugin"
     color: Theme.bg
 
     // (a tick as a swipe passes a mark)
@@ -211,8 +211,9 @@ Window {
             z: 2
         }
 
-        // Pulled down: Frigg's orb comes out of the top, growing and turning with the pull;
-        // let go past the mark, it swirls while the mail syncs (the list makes room for it).
+        // Pulled down: Hugin's mark (the paper plane that is a raven) comes out of the top,
+        // drawn out with the pull, fold by fold; let go past the mark, it flies while the
+        // mail syncs (the list makes room for it). As Bifrost's rainbow does for a page.
         readonly property real pull: Math.max(0, list.originY - list.contentY)
         readonly property bool armed: pull > 90
         Item {
@@ -220,28 +221,14 @@ Window {
             anchors { left: parent.left; right: parent.right; top: chips.bottom; topMargin: 6 }
             height: 64
             visible: mail.syncing || parent.pull > 4
-            FriggOrb {
-                id: pullOrb
+            HuginMark {
                 anchors.centerIn: parent
                 width: 48; height: 48
-                points: 140
-                color: listPage.armed || mail.syncing ? Theme.accent : Theme.muted
-                state: mail.syncing ? "thinking" : listPage.armed ? "listening" : "idle"
-                running: pullZone.visible
-                scale: mail.syncing ? 1 : Math.min(1, 0.3 + listPage.pull / 130)
-                opacity: mail.syncing ? 1 : Math.min(1, listPage.pull / 60)
+                drawn: mail.syncing ? 1 : Math.min(1, listPage.pull / 90)
+                armed: listPage.armed
+                flying: mail.syncing
+                scale: mail.syncing ? 1 : 0.3 + 0.7 * Math.min(1, listPage.pull / 90)
                 Behavior on scale { NumberAnimation { duration: 120 } }
-                Behavior on color { ColorAnimation { duration: 200 } }
-                // (turned as it is pulled)
-                property real last: 0
-                Connections {
-                    target: list
-                    function onContentYChanged() {
-                        const p = Math.max(0, list.originY - list.contentY)
-                        pullOrb.turnBy((p - pullOrb.last) * 1.5, 0)
-                        pullOrb.last = p
-                    }
-                }
             }
         }
 

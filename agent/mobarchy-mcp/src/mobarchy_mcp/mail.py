@@ -729,7 +729,7 @@ def notify(summary: str, body: str, target: str = "") -> None:
         return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                     "--object-path", "/org/freedesktop/Notifications",
-                    "--method", "org.freedesktop.Notifications.Notify", "Mail", "uint32 0", "org.mobarchy.Mail",
+                    "--method", "org.freedesktop.Notifications.Notify", "Hugin", "uint32 0", "org.mobarchy.Mail",
                     summary, body, "['default', 'Open']",
                     "{'desktop-entry': <'org.mobarchy.Mail'>, 'x-mobarchy-target': <" + gv(target) + ">}",
                     "int32 -1"],     # (as a GVariant: "-1" alone reads as an option)

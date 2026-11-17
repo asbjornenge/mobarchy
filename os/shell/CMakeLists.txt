@@ -126,6 +126,7 @@ qt_add_qml_module(mobarchy-shell
         qml/MessagesApp.qml
         qml/ContactsApp.qml
         qml/MailApp.qml
+        qml/HuginMark.qml
         qml/SpotifyApp.qml
         qml/Cassette.qml
         qml/ContactList.qml

@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Mail
+Name=Hugin
+GenericName=Mail
 Comment=Your email: swipe to archive or snooze
+Keywords=mail;email;e-mail;epost;
 Exec=mobarchy-shell --mail
 Icon=org.mobarchy.Mail
 Categories=Network;Email;
