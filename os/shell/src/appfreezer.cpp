@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -142,6 +143,38 @@ void AppFreezer::thawFor(const QString &appId)
         s_instance->m_frozen.removeIf([&](const QString &dir) { return dir.contains(appId, Qt::CaseInsensitive); });
         emit s_instance->frozenChanged();
     }
+}
+
+void AppFreezer::thawProgram(const QString &program)
+{
+    const QString name = QFileInfo(program).fileName();
+    if (!s_instance || name.isEmpty())
+        return;
+    QStringList thawed;
+    for (const QString &dir : std::as_const(s_instance->m_frozen)) {
+        QFile procs(dir + QStringLiteral("/cgroup.procs"));
+        if (!procs.open(QIODevice::ReadOnly))
+            continue;
+        for (const QByteArray &pid : procs.readAll().split('\n')) {
+            if (pid.trimmed().isEmpty())
+                continue;
+            // (what it runs, whatever it was started as: a wrapper script's name is the
+            // program's own here, /usr/bin/chromium and /usr/lib/chromium/chromium)
+            const QString exe = QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(QString::fromLatin1(pid.trimmed())));
+            if (QFileInfo(exe).fileName() == name) {
+                thawed << dir;
+                break;
+            }
+        }
+    }
+    if (thawed.isEmpty())
+        return;
+    for (const QString &dir : std::as_const(thawed)) {
+        setFrozen(dir, false);
+        s_instance->m_unseenSince.remove(dir);
+    }
+    s_instance->m_frozen.removeIf([&](const QString &dir) { return thawed.contains(dir); });
+    emit s_instance->frozenChanged();
 }
 
 bool AppFreezer::kept(const QString &unit, const QStringList &classes) const

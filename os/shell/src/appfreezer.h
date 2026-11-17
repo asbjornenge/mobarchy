@@ -38,6 +38,11 @@ public:
     // An app is about to be started or handed something (a second start hands its arguments
     // to the first, which must be awake to take them): thaw the units of that app.
     static void thawFor(const QString &appId);
+    // Before a program is started: the frozen apps that run that same program are thawed.
+    // Many programs are one process for all their windows and apps (Chromium: every web app
+    // of a profile), and a second start only hands its errand to the first: frozen, the
+    // first does not answer, and the second waits (Chromium: 20 s) and then kills it.
+    static void thawProgram(const QString &program);
 
 signals:
     void settingsChanged();
