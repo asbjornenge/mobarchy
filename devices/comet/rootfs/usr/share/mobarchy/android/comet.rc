@@ -31,11 +31,23 @@ on mobarchy-start
     # data (efs). Android keeps this property in /data across boots; here it is set
     # before rfsd starts, every time. "none": nothing to clear.
     setprop persist.vendor.modem.efs.clear.action none
-    start RFS-daemon
     start init.shared_modem_platform
     start vendor.modem_ml_svc_sit
     start vendor.google.radioext@1.0
     start cpboot-daemon
+
+# rfsd is started when cbd has said where the modem's image is (vendor.modem.bin.path), not
+# beside it. rfsd waits 5.1 s for that word and then takes the partition itself for the
+# image, which here it is not (the image is a file in the partition's file system): it finds
+# no table of contents ("TOC not found", "TOC record is broken", "Failed to touch normal
+# registry file"), serves the modem's settings badly, and the modem, radio on and SIM ready,
+# never searches for a network (CEREG 0,0), until a boot where the two fell the other way.
+# And they fell by milliseconds: cbd's first start here exits at once and init starts it
+# again 5 s later, so its word came at 5.0 s or 5.1 s after rfsd's start. Every "the modem
+# does not register after a restart" since October was this (found 2026-11-17, with the
+# logs of a boot that failed beside one that did not).
+on property:vendor.modem.bin.path=*
+    start RFS-daemon
 
 # The modem's other AP-side services. The modem talks to them on oem_ipc1/3 (shared modem
 # platform) and oem_ipc2 (modem ML); unanswered, it answers rild late (SIT timeouts) and
