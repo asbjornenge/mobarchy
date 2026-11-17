@@ -1,6 +1,13 @@
 #include "notifications.h"
 
+#include "desktopentry.h"
+
 #include <QDBusAbstractAdaptor>
+#include <QFile>
+#include <QFileInfo>
+#include <QIcon>
+#include <QLocale>
+#include <QStandardPaths>
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QRegularExpression>
@@ -71,6 +78,33 @@ Notifications::Notifications(QObject *parent)
         qWarning() << "notifications: could not take org.freedesktop.Notifications (another server?)";
 }
 
+namespace {
+// The app a notification says it is from (its desktop-entry hint): its desktop entry, as the
+// apps' list reads them, or an empty one.
+DesktopEntry entryFor(const QString &id)
+{
+    if (id.isEmpty() || id.contains(u'/'))
+        return {};
+    const QString file = id.endsWith(QLatin1String(".desktop")) ? id : id + QStringLiteral(".desktop");
+    const QString path = QStandardPaths::locate(QStandardPaths::ApplicationsLocation, file);
+    QFile f(path);
+    if (path.isEmpty() || !f.open(QIODevice::ReadOnly))
+        return {};
+    return desktopentry::parse(file, path, f.readAll(), desktopentry::languagesFor(QLocale().name()),
+                               qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(u':', Qt::SkipEmptyParts));
+}
+
+// An icon that is there: a file, or a name the icon theme has.
+bool iconExists(const QString &icon)
+{
+    if (icon.isEmpty())
+        return false;
+    if (icon.startsWith(u'/'))
+        return QFileInfo::exists(icon);
+    return QIcon::hasThemeIcon(icon);
+}
+} // namespace
+
 uint Notifications::notify(const QString &app, uint replacesId, const QString &icon, const QString &summary,
                            const QString &body, const QStringList &actions, const QVariantMap &hints,
                            int timeout)
@@ -86,14 +120,21 @@ uint Notifications::notify(const QString &app, uint replacesId, const QString &i
     item.time = QDateTime::currentDateTime();
     item.desktopEntry = hints.value(QStringLiteral("desktop-entry")).toString();
     item.target = hints.value(QStringLiteral("x-mobarchy-target")).toString();
-    // An icon: the app's own, a file path hint, or the icon of its desktop entry.
+    // An icon: the app's own, a file path hint, or the icon of its desktop entry. And the
+    // app's name as its desktop entry has it. (Web apps, Bifrost's and Chromium's, give their
+    // app id for both, which is no icon: every one of them had the theme's stand-in, under
+    // "mobarchy-webapp-chattr".)
     item.icon = icon;
     if (item.icon.isEmpty())
         item.icon = hints.value(QStringLiteral("image-path")).toString();
     if (item.icon.startsWith(QStringLiteral("file://")))
         item.icon = item.icon.mid(7);
-    if (item.icon.isEmpty())
-        item.icon = hints.value(QStringLiteral("desktop-entry")).toString();
+    const DesktopEntry entry = entryFor(item.desktopEntry);
+    if (!iconExists(item.icon))
+        item.icon = !entry.icon.isEmpty() ? entry.icon : item.desktopEntry;
+    if (!entry.name.isEmpty() && (item.app.isEmpty() || item.app == item.desktopEntry
+                                  || item.app + QStringLiteral(".desktop") == item.desktopEntry))
+        item.app = entry.name;
 
     if (const int row = rowOf(item.id); row >= 0) {
         m_items[row] = item;
