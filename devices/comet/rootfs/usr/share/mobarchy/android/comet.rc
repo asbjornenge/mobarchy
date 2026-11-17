@@ -34,6 +34,11 @@ on mobarchy-start
     start init.shared_modem_platform
     start vendor.modem_ml_svc_sit
     start vendor.google.radioext@1.0
+    # (which partition cbd boots the modem from: the vendor's cbd.rc sets it "on fs" and as
+    # the slot's suffix is known, both of which come after this here. Unset, cbd's arguments
+    # could not be made and its first start failed, to be tried again by init 5 s later:
+    # the 5 s that rfsd's wait was raced against, above.)
+    setprop vendor.cbd.partition modem${ro.boot.slot_suffix}
     start cpboot-daemon
 
 # rfsd is started when cbd has said where the modem's image is (vendor.modem.bin.path), not
