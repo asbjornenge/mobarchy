@@ -24,6 +24,23 @@ Window {
     readonly property bool remoteImages: html && /(src|background)\s*=\s*["']?https?:/i.test(win.message.html)
     property bool showImages: false
     onMessageChanged: showImages = false
+    // Plain text as rich text: escaped, its lines and spaces kept, its web addresses links
+    // (https://…, http://…, www.…; what ends a sentence after one is not part of it).
+    function linkedText(text) {
+        const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        const re = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi
+        let out = "", at = 0, m
+        while ((m = re.exec(text)) !== null) {
+            const url = m[0].replace(/[.,;:!?)\]'"]+$/, "")
+            out += esc(text.slice(at, m.index))
+            const href = /^https?:\/\//i.test(url) ? url : "https://" + url
+            out += '<a href="' + href.replace(/"/g, "%22") + '" style="color:' + Theme.accent + '">' + esc(url) + "</a>"
+            at = m.index + url.length
+            re.lastIndex = at
+        }
+        out += esc(text.slice(at))
+        return "<div style=\"white-space: pre-wrap\">" + out + "</div>"
+    }
     function htmlPage() {
         const csp = showImages ? "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline' https: http:; font-src https: http: data:"
                                : "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
@@ -617,15 +634,21 @@ Window {
                     MouseArea { id: imagesTap; anchors.fill: parent; onClicked: win.showImages = true }
                 }
                 Rectangle { width: parent.width; height: 1; color: Theme.line }
+                // a plain-text mail: its addresses are links (a confirmation's "verify" link
+                // could not be followed, 2026-11-18), opened in the browser
                 TextEdit {
+                    id: plainText
                     visible: !win.html
                     width: parent.width
                     readOnly: true
                     activeFocusOnPress: false  // (no keyboard for reading)
                     selectByMouse: true
                     wrapMode: TextEdit.Wrap
-                    textFormat: TextEdit.PlainText
-                    text: win.message ? win.message.text : qsTr("Opening …")
+                    textFormat: TextEdit.RichText
+                    onLinkActivated: (link) => Qt.openUrlExternally(link)
+                    // (a finger on a link: the link's own pointer, as a tap on it opens it)
+                    HoverHandler { cursorShape: plainText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                    text: win.message ? win.linkedText(win.message.text) : qsTr("Opening …")
                     color: win.message ? Theme.fg : Theme.muted
                     selectionColor: Theme.accent
                     font { family: Theme.font; pixelSize: 15 }
