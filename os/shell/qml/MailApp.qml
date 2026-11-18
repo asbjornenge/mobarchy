@@ -50,6 +50,8 @@ Window {
         return head + win.message.html
     }
 
+    Clipboard { id: clipboard }
+
     MailData {
         id: mail
         category: ""
@@ -648,6 +650,18 @@ Window {
                     onLinkActivated: (link) => Qt.openUrlExternally(link)
                     // (a finger on a link: the link's own pointer, as a tap on it opens it)
                     HoverHandler { cursorShape: plainText.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.IBeamCursor }
+                    // Held: copied. On a link, the link; elsewhere, the whole mail's text. (A
+                    // finger selects nothing in a text item: holding to copy did nothing.)
+                    TapHandler {
+                        acceptedDevices: PointerDevice.TouchScreen
+                        onLongPressed: {
+                            const link = plainText.linkAt(point.position.x, point.position.y)
+                            if (link === "" && !win.message)
+                                return
+                            clipboard.setText(link !== "" ? link : win.message.text)
+                            win.toast(link !== "" ? qsTr("Link copied") : qsTr("Copied"))
+                        }
+                    }
                     text: win.message ? win.linkedText(win.message.text) : qsTr("Opening …")
                     color: win.message ? Theme.fg : Theme.muted
                     selectionColor: Theme.accent
