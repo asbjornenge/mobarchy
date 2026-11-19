@@ -29,6 +29,8 @@ qt_add_qml_module(mobarchy-browser
         qml/EdgeSwipe.qml
         qml/PullRefresh.qml
         qml/PermissionSheet.qml
+    RESOURCES
+        scripts/wordtap.js
 )
 target_include_directories(mobarchy-browser PRIVATE src)
 target_link_libraries(mobarchy-browser PRIVATE Qt6::Gui Qt6::Quick Qt6::DBus Qt6::WebEngineQuick)

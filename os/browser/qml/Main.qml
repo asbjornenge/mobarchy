@@ -95,6 +95,17 @@ Window {
             download.accept()
             toast.show(qsTr("Downloading %1").arg(download.downloadFileName))
         }
+        Component.onCompleted: addWordTap()
+        // a word tapped twice is selected (scripts/wordtap.js), in every page and frame
+        function addWordTap() {
+            const s = WebEngine.script()
+            s.name = "mobarchy-wordtap"
+            s.sourceUrl = Qt.resolvedUrl("../scripts/wordtap.js")
+            s.injectionPoint = WebEngineScript.DocumentReady
+            s.worldId = WebEngineScript.ApplicationWorld
+            s.runsOnSubFrames = true
+            userScripts.insert(s)
+        }
     }
     function applyAgent() {
         profile.httpUserAgent = desktopSite ? desktopAgent(defaultAgent) : mobileAgent(defaultAgent)

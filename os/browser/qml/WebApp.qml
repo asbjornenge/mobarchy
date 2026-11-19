@@ -70,7 +70,20 @@ Window {
                 .toString().replace("file://", "")
             download.accept()
         }
-        Component.onCompleted: httpUserAgent = win.mobileAgent(httpUserAgent)
+        Component.onCompleted: {
+            httpUserAgent = win.mobileAgent(httpUserAgent)
+            addWordTap()
+        }
+        // a word tapped twice is selected (scripts/wordtap.js), in every page and frame
+        function addWordTap() {
+            const s = WebEngine.script()
+            s.name = "mobarchy-wordtap"
+            s.sourceUrl = Qt.resolvedUrl("../scripts/wordtap.js")
+            s.injectionPoint = WebEngineScript.DocumentReady
+            s.worldId = WebEngineScript.ApplicationWorld
+            s.runsOnSubFrames = true
+            userScripts.insert(s)
+        }
     }
 
     // Back in front after a while behind another app: the page shown again (as in the

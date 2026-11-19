@@ -45,6 +45,9 @@ LayerWindow {
     // (a selection that comes with typing is the app's own doing: a web page deletes a letter
     // by selecting it)
     property real lastKey: 0
+    // when the selection last changed: a finger lifted just after has been moving its
+    // handles, and the bubble is for what it has selected now
+    property real selectedAt: 0
 
     readonly property bool canPaste: keyboard.active && clipboard.text !== ""
     readonly property bool canCopy: text.trim() !== ""
@@ -80,8 +83,21 @@ LayerWindow {
             bubble.text = ""
             bubble.up()
         }
-        // a touch elsewhere on the app: looked away, or let go of what was selected
-        function onTouched() { if (!bubble.copied) bubble.shown = false }
+        // A touch elsewhere on the app: looked away, or let go of what was selected. Unless
+        // what was selected changed while it lasted (the finger was dragging the selection's
+        // handles): then the bubble is back, for the whole selection. (It went at that lift,
+        // and a long message selected had nothing to copy it with, 2026-11-19.)
+        function onTouched() {
+            if (bubble.copied)
+                return
+            const selected = bubble.clipboard.selected
+            if (selected.trim() !== "" && Date.now() - bubble.selectedAt < 1500) {
+                bubble.text = selected
+                bubble.up()
+                return
+            }
+            bubble.shown = false
+        }
     }
     Connections {
         target: bubble.keyboard
@@ -94,6 +110,7 @@ LayerWindow {
     Connections {
         target: bubble.clipboard
         function onSelectedChanged() {
+            bubble.selectedAt = Date.now()
             const selected = bubble.clipboard.selected
             if (selected.trim() === "") {
                 bubble.text = ""
