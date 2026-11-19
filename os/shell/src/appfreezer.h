@@ -62,6 +62,8 @@ private:
     bool m_enabled = true;
     bool m_screenOn = true;
     int m_grace = 10;
+    // until when nothing is frozen: the screens just changed
+    qint64 m_awakeUntil = 0;
     QStringList m_keep;
     QHash<QString, qint64> m_unseenSince;   // unit -> when it went out of sight (ms)
     QSet<QString> m_frozen;

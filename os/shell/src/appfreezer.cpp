@@ -14,6 +14,7 @@ AppFreezer *AppFreezer::s_instance = nullptr;
 namespace {
 
 const QString Slice = QStringLiteral("/app.slice/");
+constexpr qint64 AwakeAfterScreensMs = 5000;
 
 QStringList keepList()
 {
@@ -67,6 +68,16 @@ AppFreezer::AppFreezer(QObject *parent)
     connect(&m_tick, &QTimer::timeout, this, &AppFreezer::look);
     m_tick.start();
     connect(&m_hyprland, &Hyprland::windowsChanged, &m_soon, qOverload<>(&QTimer::start));
+    // The screens changed (folded, unfolded): every app is thawed, and nothing frozen for a
+    // while, so that each hears of it as it happens. Frozen, an app heard of a screen gone
+    // only when it was thawed, its windows still on it: Chromium crashed in its Wayland code
+    // there, at three folds in two days (2026-11-17/18).
+    connect(&m_hyprland, &Hyprland::monitorsChanged, this, [this] {
+        m_awakeUntil = QDateTime::currentMSecsSinceEpoch() + AwakeAfterScreensMs;
+        if (!m_frozen.isEmpty())
+            thawAll();
+        m_unseenSince.clear();
+    });
     connect(this, &AppFreezer::settingsChanged, &m_soon, qOverload<>(&QTimer::start));
     connect(&m_pactl, &QProcess::finished, this, [this] {
         // who plays or records: "application.process.id" of the streams that aren't corked
@@ -239,6 +250,10 @@ void AppFreezer::decide(const QSet<int> &soundPids)
 
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QStringList units = appUnits();
+    if (now < m_awakeUntil) {           // (the screens just changed: see the constructor)
+        m_unseenSince.clear();
+        return;
+    }
     QSet<QString> frozen;
     for (const QString &unit : units) {
         const bool awake = shown.contains(unit) || sounding.contains(unit)
