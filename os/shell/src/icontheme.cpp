@@ -1,5 +1,7 @@
 #include "icontheme.h"
 
+#include <QDateTime>
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -111,6 +113,8 @@ IconTheme::Theme &IconTheme::theme(const QString &name)
         // List each directory once; lookups are then hash hits instead of stat calls.
         for (const QString &base : std::as_const(m_bases)) {
             const QDir dir(base + u'/' + name + u'/' + dirName);
+            const QFileInfo info(dir.absolutePath());
+            t.listed.append({dir.absolutePath(), info.exists() ? info.lastModified().toMSecsSinceEpoch() : -1});
             for (const QFileInfo &fi : dir.entryInfoList(QDir::Files)) {
                 if (Extensions.contains(fi.suffix()))
                     t.files[fi.completeBaseName()].append({dirIndex, fi.absoluteFilePath()});
@@ -145,6 +149,37 @@ QString IconTheme::lookup(const QString &name, int size)
     if (QFileInfo(name).isAbsolute())
         return QFile::exists(name) ? name : QString();
     QMutexLocker lock(&m_mutex);
+    QString found = find(name, size);
+    // Not there: an app may have been installed since the directories were listed (its icon
+    // with it). Listed anew if one of them has changed: a new app had the stand-in icon
+    // until the shell was started again (the calculator, 2026-11-20).
+    if (found.isEmpty() && stale()) {
+        m_themes.clear();
+        m_cache.clear();
+        found = find(name, size);
+    }
+    return found;
+}
+
+bool IconTheme::stale()
+{
+    // (at most every two seconds: a missing icon is asked for again and again)
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_checkedAt < 2000)
+        return false;
+    m_checkedAt = now;
+    for (const Theme &t : std::as_const(m_themes)) {
+        for (const auto &[path, when] : t.listed) {
+            const QFileInfo info(path);
+            if ((info.exists() ? info.lastModified().toMSecsSinceEpoch() : -1) != when)
+                return true;
+        }
+    }
+    return false;
+}
+
+QString IconTheme::find(const QString &name, int size)
+{
     const QString key = name + u'@' + QString::number(size);
     if (const auto it = m_cache.constFind(key); it != m_cache.cend())
         return *it;

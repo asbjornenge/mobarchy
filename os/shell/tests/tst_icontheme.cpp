@@ -61,6 +61,17 @@ private slots:
         QVERIFY(t.lookup("missing", 64).isEmpty());
         QCOMPARE(t.lookup(base + "/Mine/48x48/apps/fixed.png", 64), base + "/Mine/48x48/apps/fixed.png");
     }
+    // An app installed while the shell runs: its icon is found, though the theme's
+    // directories were listed before it came (and it had been looked for in vain).
+    void installedLater()
+    {
+        IconTheme t(QStringLiteral("Mine"), {base}, {pixmaps});
+        QCOMPARE(t.lookup("newapp", 128), QString());
+        QTest::qWait(1100);     // (a newer modification time, and past the two-second check)
+        write("hicolor/256x256/apps/newapp.png");
+        QTest::qWait(1100);
+        QCOMPARE(t.lookup("newapp", 128), base + "/hicolor/256x256/apps/newapp.png");
+    }
 };
 
 QTEST_GUILESS_MAIN(TestIconTheme)

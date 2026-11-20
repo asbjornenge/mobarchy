@@ -30,10 +30,15 @@ private:
         QStringList inherits;
         // icon name -> (index into dirs, file)
         QHash<QString, QList<QPair<int, QString>>> files;
+        // the directories listed, and when each was last changed then (-1: not there)
+        QList<QPair<QString, qint64>> listed;
         bool loaded = false;
     };
     Theme &theme(const QString &name);
     QStringList chain();
+    QString find(const QString &name, int size);
+    // whether a directory listed has changed since (an app installed with its icon)
+    bool stale();
 
     QMutex m_mutex;
     QString m_theme;
@@ -42,4 +47,5 @@ private:
     QHash<QString, Theme> m_themes;
     QHash<QString, QString> m_cache;  // "name@size" -> file
     QStringList m_chain;
+    qint64 m_checkedAt = 0;     // when stale() last looked (ms)
 };
