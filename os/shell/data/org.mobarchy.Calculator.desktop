@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Add, subtract, multiply, divide
+Exec=mobarchy-shell --calculator
+Icon=org.mobarchy.Calculator
+Categories=Utility;Calculator;
+Keywords=calculator;kalkulator;math;regne;

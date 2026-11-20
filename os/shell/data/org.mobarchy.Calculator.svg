@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Mobarchy's app icons: a line glyph in the theme's colours, no tile -->
+  <!-- Calculator: the four operations, plus, minus, times and equals, two by two -->
+  <g fill="none" stroke-width="8" stroke-linecap="round">
+    <path d="M38 20 V52 M22 36 H54" stroke="#7aa2f7"/>
+    <path d="M74 36 H106" stroke="#bb9af7"/>
+    <path d="M26 80 L50 104 M50 80 L26 104" stroke="#bb9af7"/>
+    <path d="M74 84 H106 M74 100 H106" stroke="#c0caf5"/>
+  </g>
+</svg>

@@ -37,6 +37,7 @@ int main(int argc, char *argv[])
         {"--contacts", "org.mobarchy.Contacts", "mobarchy-contacts", "ContactsApp"},
         {"--mail", "org.mobarchy.Mail", "mobarchy-mail-app", "MailApp"},
         {"--spotify", "org.mobarchy.Spotify", "mobarchy-spotify-app", "SpotifyApp"},
+        {"--calculator", "org.mobarchy.Calculator", "mobarchy-calculator", "CalculatorApp"},
     };
     const App *own = nullptr;
     for (const App &a : apps)
