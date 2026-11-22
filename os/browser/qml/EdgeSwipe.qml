@@ -4,9 +4,11 @@ import QtQuick
 // with an arrow follows the finger in, and lights up once it has come far enough; let go
 // then, and `go` is emitted. With nowhere to go (enabled_ false) the bubble still comes,
 // dimmed, and nothing happens.
-// Put it over the page, along its edge. It takes the touches that start there from
-// the first moment (a touch area, not a drag handler: the page's view keeps a touch it has
-// been given, and a handler could never take it over).
+// It only watches (a PointHandler's passive grab, as PullRefresh): every touch goes to the
+// page as before, a tap at the edge too. It was a touch area over the edge that took every
+// touch starting there, and a web app's menus along its sides could not be tapped
+// (2026-11-22). A swipe in from the edge goes to the page as well (it mostly does nothing
+// there); what makes it a "back" is coming in far, or fast, from the very edge.
 Item {
     id: edge
 
@@ -14,34 +16,50 @@ Item {
     property bool enabled_: true
     // the right edge (forward) instead of the left (back)
     property bool fromRight: false
-    // how far the finger has to come: a thumb's short stroke (it was 90, with a strip of 28
-    // to start in: "a little hard to bring up", the owner, 2026-11-16)
+    // where a swipe has to start: this close to the edge
+    readonly property real strip: 40      // (as wide as it was: watching, it takes no taps from the page)
+    // how far the finger has to come
     readonly property real far: 56
     // ...or less than that, come fast: a flick in from the edge
     readonly property real flickFar: 24
     readonly property real flickSpeed: 700      // px/s inward
 
-    x: fromRight ? parent.width - width : 0
-    anchors { top: parent.top; bottom: parent.bottom }
-    // (a finger coming in fast from the bezel is first seen a good way in)
-    width: 40
-    // how far the finger has come in
-    function inward(t) { return fromRight ? t.startX - t.x : t.x - t.startX }
-    readonly property real pulled: finger.pressed ? Math.max(0, inward(finger)) : 0
-    readonly property bool enough: enabled_ && pulled >= far
-    // the finger's speed inward as it was last seen moving (it is still when it is lifted)
-    property real speed: 0
+    anchors.fill: parent
 
-    MultiPointTouchArea {
-        anchors.fill: parent
-        maximumTouchPoints: 1
-        touchPoints: TouchPoint { id: finger }
-        onPressed: edge.speed = 0
-        onUpdated: edge.speed = edge.fromRight ? -finger.velocity.x : finger.velocity.x
-        onReleased: {
-            const come = edge.inward(finger)
-            if (edge.enabled_ && (come >= edge.far || (come >= edge.flickFar && edge.speed >= edge.flickSpeed)))
+    property bool tracking: false       // this touch began at the edge
+    property real startX: 0
+    property real fingerX: 0
+    property real fingerY: 0
+    property real speed: 0
+    function inward(x) { return fromRight ? startX - x : x - startX }
+    readonly property real pulled: tracking ? Math.max(0, inward(fingerX)) : 0
+    readonly property bool enough: enabled_ && pulled >= far
+
+    PointHandler {
+        id: finger
+        acceptedDevices: PointerDevice.TouchScreen
+        onActiveChanged: {
+            if (active) {
+                const x = point.position.x
+                edge.tracking = edge.fromRight ? x >= edge.width - edge.strip : x <= edge.strip
+                edge.startX = x
+                edge.fingerX = x
+                edge.fingerY = point.position.y
+                edge.speed = 0
+                return
+            }
+            const come = edge.inward(edge.fingerX)
+            if (edge.tracking && edge.enabled_
+                    && (come >= edge.far || (come >= edge.flickFar && edge.speed >= edge.flickSpeed)))
                 edge.go()
+            edge.tracking = false
+        }
+        onPointChanged: {
+            if (!active || !edge.tracking)
+                return
+            edge.fingerX = point.position.x
+            edge.fingerY = point.position.y
+            edge.speed = edge.fromRight ? -point.velocity.x : point.velocity.x
         }
     }
 
@@ -52,7 +70,7 @@ Item {
         visible: edge.pulled > 4
         width: 44; height: 44; radius: 22
         x: edge.fromRight ? edge.width - t * (width + 14) : -width + t * (width + 14)
-        y: finger.y - height / 2
+        y: edge.fingerY - height / 2
         color: edge.enough ? Theme.accent : Theme.panel
         border.color: Theme.line
         opacity: (edge.enabled_ ? 0.4 + 0.6 * t : 0.5 * t)
