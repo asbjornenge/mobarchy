@@ -30,6 +30,7 @@ speaker and mute the microphone without knowing this device:
   methods     SetSpeaker(b), SetMuted(b)
 """
 import ctypes
+import os
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -51,6 +52,16 @@ SPEAKER = ["speaker (VOICE)"]
 CALL_ROUTES = ["voice-call-downlink-0 -> speaker", "microphones -> voice-call-uplink-0"]
 # set besides the paths: the bottom amp is off for the earpiece
 EXTRA = {"Voice Call Mic Source": "Builtin_MIC"}
+# Linux's own routes (audio-up's: music to the speakers, the microphones to apps). Pixel's
+# HAL resets its routes' controls to their defaults when a call ends (the amps off, their
+# volume 0, no microphones), which are these too: read before the HAL's call, written back
+# after it.
+LINUX_ROUTES = ["speaker", "adapted-speaker", "primary-playback -> speaker", "microphones",
+                "microphones -> primary-capture-0"]
+LINUX_EXTRA = ["MIC HW Gain At High Power Mode (cB)", "MIC Record Soft Gain (dB)"]
+# which sets them all; Pixel's HAL, starting, sets its mixer defaults (the same: the amps
+# off), so they are set again whenever it registers
+AUDIO_UP = "/usr/lib/mobarchy/audio-up"
 
 # The HAL's port configs (its audio_policy configuration, as `dumpsys` of IModule/default
 # lists them): the telephony downlink (IN_TELEPHONY_RX) and uplink (OUT_TELEPHONY_TX), the
@@ -227,6 +238,36 @@ def open_hal():
         return None
 
 
+def linux_routes(why: str) -> None:
+    log(f"Linux's routes again ({why})")
+    r = subprocess.run([AUDIO_UP], capture_output=True, text=True)
+    if r.returncode:
+        log(f"  {AUDIO_UP} failed: {r.stderr.strip()[-300:]}")
+
+
+def watch_hal(ca: "CallAudio"):
+    """Linux's routes again each time Pixel's HAL registers (the container starting, the
+    HAL restarting), and now if it is up already (it may have started before this)."""
+    try:
+        import gbinder
+    except ImportError:
+        return None
+    if not os.path.exists("/dev/binder"):
+        return None
+    class ServiceManager(gbinder.ServiceManager):
+        """(python-gbinder keeps the handler as an attribute, which its own class has no
+        room for: a subclass has)"""
+
+    sm = ServiceManager("/dev/binder")
+
+    def registered(*_):
+        if not ca.active:
+            linux_routes("the audio HAL started")
+
+    # (called for a HAL registered already, too)
+    return sm, sm.add_registration_handler(HAL_MODULE, registered)
+
+
 def log(msg: str) -> None:
     print(f"call-audio: {msg}", flush=True)
 
@@ -313,14 +354,21 @@ class CallAudio:
         self.active = True
         self.changed("Active")
 
+    def save(self, names) -> None:
+        """Read these controls, in order, unless read already."""
+        for n in names:
+            if n not in self.saved and (v := cget(n)) is not None:
+                self.saved[n] = v
+
     def mixer_on(self) -> None:
-        self.saved = {n: v for n in self.every_control() if (v := cget(n)) is not None}
+        self.save(self.every_control())
         self.apply()
 
     def voice_on(self) -> None:
         if self.voice.pcm or self.hal_on:
             return
         if self.hal:
+            self.save([n for n, _ in self.paths.controls(LINUX_ROUTES)] + LINUX_EXTRA)
             try:
                 self.hal.start(self.speaker, self.muted)
                 self.hal_on = True
@@ -456,6 +504,8 @@ def main() -> None:
     Gio.bus_own_name(Gio.BusType.SESSION, "org.mobarchy.CallAudio",
                      Gio.BusNameOwnerFlags.NONE, acquired, None, None)
     log("following oFono's calls")
+    ca.load_calls(system)  # now: a call up means the HAL's routes, not Linux's
+    hal_watch = watch_hal(ca)  # noqa: F841 (kept: the handler lives as long as it)
     loop = GLib.MainLoop()
     # stopped (systemd restarting it, the session ending): put the controls back first
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, 15, loop.quit)  # SIGTERM

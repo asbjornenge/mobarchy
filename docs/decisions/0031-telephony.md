@@ -98,6 +98,13 @@ The HAL's start waits for sensorservice, sensorservice for the sensor HAL, and t
 HAL for `IAudioExtension`, which the HAL registers only after its start: the stand-in from
 `mobarchy-android-services` stays offered, and the HAL's takes the name over.
 
+Pixel's HAL sets its mixer defaults when it starts and resets its routes' controls when a
+call ends: the speaker amps off, their volume 0, no microphones, which are Linux's routes
+too (music went silent after the first call). So `call-audio` reads Linux's route controls
+(audio-up's paths) before the HAL's call and writes them back after it, and runs
+`audio-up` again each time the HAL registers (python-gbinder's registration handler; the
+container starting, the HAL restarting, or up already when `call-audio` starts).
+
 The port config ids `call-audio` patches (`dumpsys` of `IModule/default`) are constants in
 it, as comet's mixer paths were.
 
