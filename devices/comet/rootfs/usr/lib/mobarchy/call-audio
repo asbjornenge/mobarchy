@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """comet's call audio (ADR 0031): while a call is up, connect the modem to the speakers and
-the microphones through AoC, the way Android's audio HAL does; put everything back after.
+the microphones through AoC; put everything back after.
 
-AoC starts call audio when its voice endpoint (PCM device 4, EP5, "voice-call-downlink-0")
+Through Pixel's own audio HAL, when it runs in the Android container (IModule/default on
+/dev/binder): the call is asked of it as Android's audio framework does (the audio mode
+IN_CALL, a patch from the telephony downlink to the earpiece or the speaker and one from the
+microphone to the telephony uplink). It then loads the device's call tuning (Fortemedia's,
+through /dev/acd-audio_*_tuning): the echo cancelling, the noise suppression and the levels.
+Without it the far end hears itself (the earpiece and the speaker in the microphones).
+
+Without the HAL (the container not up), directly, as before: AoC starts call audio when its voice endpoint (PCM device 4, EP5, "voice-call-downlink-0")
 is opened and prepared: the driver then binds the modem ("Start voice call", Audio DSP State
 "Telephony"). Around that, the routes come from the device's own mixer_paths.xml (copied by
 audio-up into /var/lib/mobarchy/audio):
@@ -44,6 +51,18 @@ SPEAKER = ["speaker (VOICE)"]
 CALL_ROUTES = ["voice-call-downlink-0 -> speaker", "microphones -> voice-call-uplink-0"]
 # set besides the paths: the bottom amp is off for the earpiece
 EXTRA = {"Voice Call Mic Source": "Builtin_MIC"}
+
+# The HAL's port configs (its audio_policy configuration, as `dumpsys` of IModule/default
+# lists them): the telephony downlink (IN_TELEPHONY_RX) and uplink (OUT_TELEPHONY_TX), the
+# earpiece, the speaker and the bottom microphone
+HAL_MODULE = "android.hardware.audio.core.IModule/default"
+TELEPHONY_RX = 102002
+TELEPHONY_TX = 102001
+HAL_EARPIECE = 100003
+HAL_SPEAKER = 100001
+HAL_MIC = 101001
+IN_CALL, NORMAL = 2, 0  # AudioMode
+VOICE_VOLUME = 1.0
 
 IFACE = """
 <node>
@@ -87,6 +106,125 @@ class VoiceEndpoint:
     def strerror(self, err: int) -> str:
         self.lib.snd_strerror.restype = ctypes.c_char_p
         return self.lib.snd_strerror(err).decode()
+
+
+class AudioHal:
+    """The call through Pixel's audio HAL (android.hardware.audio.core, AIDL, over binder).
+    Transaction codes are the AIDL methods' order (FIRST_CALL_TRANSACTION = 1)."""
+
+    # IModule
+    GET_TELEPHONY, SET_AUDIO_PATCH, RESET_AUDIO_PATCH = 2, 17, 19
+    SET_MIC_MUTE, UPDATE_AUDIO_MODE = 26, 28
+    # ITelephony
+    SWITCH_AUDIO_MODE, SET_TELECOM_CONFIG = 2, 3
+
+    def __init__(self, gbinder):
+        self.gbinder = gbinder
+        self.sm = gbinder.ServiceManager("/dev/binder")
+        remote, _ = self.sm.get_service_sync(HAL_MODULE)
+        if remote is None:
+            raise OSError(f"{HAL_MODULE} is not there")
+        self.module = gbinder.Client(remote, "android.hardware.audio.core.IModule")
+        tel = self.call(self.module, self.GET_TELEPHONY).read_object()
+        if tel is None:
+            raise OSError("the HAL has no ITelephony")
+        self.telephony = gbinder.Client(tel, "android.hardware.audio.core.ITelephony")
+        self.downlink: int | None = None
+        self.uplink: int | None = None
+
+    def call(self, client, code: int, *ints: int, fill=None):
+        req = client.new_request()
+        for v in ints:
+            req.append_int32(v & 0xFFFFFFFF)
+        if fill:
+            fill(req)
+        reply, status = client.transact_sync_reply(code, req)
+        if status:
+            raise OSError(f"binder transaction {code}: status {status}")
+        # objects read from the reply (ITelephony) live as long as the reply: keep it
+        self.reply = reply
+        r = reply.init_reader()
+        _, exc = r.read_int32()
+        if exc:
+            raise OSError(f"the HAL refused {code}: exception {exc}")
+        return r
+
+    def patch(self, source: int, sink: int) -> int:
+        """setAudioPatch(AudioPatch{id 0 (a new one), sources, sinks, 0, []}) -> its id."""
+        fields = [0, 1, source, 1, sink, 0, 0]
+
+        def fill(req):
+            req.append_int32(1)  # not null
+            req.append_int32(4 + 4 * len(fields))  # the parcelable's size, from its start
+            for v in fields:
+                req.append_int32(v)
+
+        r = self.call(self.module, self.SET_AUDIO_PATCH, fill=fill)
+        r.read_int32()  # not null
+        r.read_int32()  # size
+        return r.read_int32()[1]
+
+    def reset(self, patch: int | None) -> None:
+        if patch is not None:
+            try:
+                self.call(self.module, self.RESET_AUDIO_PATCH, patch)
+            except OSError as e:
+                log(f"  {e}")
+
+    def mode(self, mode: int) -> None:
+        self.call(self.telephony, self.SWITCH_AUDIO_MODE, mode)
+        self.call(self.module, self.UPDATE_AUDIO_MODE, mode)
+
+    def start(self, speaker: bool, muted: bool) -> None:
+        self.mode(IN_CALL)
+
+        def telecom(req):
+            # TelecomConfig{@nullable Float voiceVolume; TtyMode ttyMode;
+            # @nullable Boolean isHacEnabled}: Float and Boolean are parcelables
+            # (android.media.audio.common), each with its own size; the TTY mode left
+            # UNSPECIFIED and the HAC null (unchanged)
+            req.append_int32(1)  # not null
+            req.append_int32(4 + (4 + 8) + 4 + 4)
+            req.append_int32(1)  # voiceVolume: not null
+            req.append_int32(8)  # Float's size
+            req.append_float(VOICE_VOLUME)
+            req.append_int32(0xFFFFFFFF)  # TtyMode.UNSPECIFIED
+            req.append_int32(0)  # isHacEnabled: null
+
+        self.call(self.telephony, self.SET_TELECOM_CONFIG, fill=telecom)
+        self.set_muted(muted)
+        self.uplink = self.patch(HAL_MIC, TELEPHONY_TX)
+        self.set_speaker(speaker)
+
+    def set_speaker(self, on: bool) -> None:
+        self.reset(self.downlink)
+        self.downlink = None
+        self.downlink = self.patch(TELEPHONY_RX, HAL_SPEAKER if on else HAL_EARPIECE)
+
+    def set_muted(self, on: bool) -> None:
+        self.call(self.module, self.SET_MIC_MUTE, int(on))
+
+    def stop(self) -> None:
+        self.reset(self.downlink)
+        self.reset(self.uplink)
+        self.downlink = self.uplink = None
+        try:
+            self.set_muted(False)
+            self.mode(NORMAL)
+        except OSError as e:
+            log(f"  {e}")
+
+
+def open_hal():
+    try:
+        import gbinder
+    except ImportError:
+        return None
+    try:
+        return AudioHal(gbinder)
+    except OSError as e:
+        log(f"  no audio HAL: {e}")
+        return None
 
 
 def log(msg: str) -> None:
@@ -142,6 +280,8 @@ class CallAudio:
         self.muted = False
         self.saved: dict[str, str] = {}
         self.voice = VoiceEndpoint()
+        self.hal: AudioHal | None = None  # the call is the HAL's
+        self.hal_on = False  # and it has it (from alerting or active on)
         self.session = None
 
     # --- the mixer -------------------------------------------------------------------
@@ -163,26 +303,53 @@ class CallAudio:
 
     def start(self) -> None:
         log("call: audio on (" + ("speaker" if self.speaker else "earpiece") + ")")
-        self.saved = {n: v for n in self.every_control() if (v := cget(n)) is not None}
-        self.apply()
+        # The HAL's or ours, never both: the two setting AoC up at once crashed it (its
+        # capture asserted on an empty microphone mask, and its watchdog restarted it)
+        self.hal = open_hal()
+        if self.hal:
+            log("  through the audio HAL, once the call is up")
+        else:
+            self.mixer_on()
         self.active = True
         self.changed("Active")
 
+    def mixer_on(self) -> None:
+        self.saved = {n: v for n in self.every_control() if (v := cget(n)) is not None}
+        self.apply()
+
     def voice_on(self) -> None:
-        if self.voice.pcm:
+        if self.voice.pcm or self.hal_on:
             return
+        if self.hal:
+            try:
+                self.hal.start(self.speaker, self.muted)
+                self.hal_on = True
+                log("  the call through the audio HAL")
+                return
+            except OSError as e:
+                log(f"  the audio HAL did not take the call, so directly: {e}")
+                self.hal.stop()
+                self.hal = None
+                self.mixer_on()
         log("  voice endpoint on")
         try:
             self.voice.open()
         except OSError as e:
             log(f"  the voice endpoint did not open: {e}")
 
-    def stop(self) -> None:
-        log("call: audio off")
-        self.voice.close()
+    def restore(self) -> None:
         for name, value in self.saved.items():
             cset(name, value)
         self.saved = {}
+
+    def stop(self) -> None:
+        log("call: audio off")
+        if self.hal_on:
+            self.hal.stop()
+        self.hal = None
+        self.hal_on = False
+        self.voice.close()
+        self.restore()
         self.active = False
         self.speaker = False
         self.muted = False
@@ -244,16 +411,26 @@ class CallAudio:
 
     def method(self, conn, sender, path, iface, member, params, invocation):
         on = params.unpack()[0]
-        if member == "SetSpeaker":
-            self.speaker = on
-            if self.active:
-                self.apply()
-            self.changed("Speaker")
-        elif member == "SetMuted":
-            self.muted = on
-            if self.active:
-                cset("Voice Call Mic Mute", "on" if on else "off")
-            self.changed("Muted")
+        try:
+            if member == "SetSpeaker":
+                if self.hal_on:
+                    self.hal.set_speaker(on)
+                elif self.active and not self.hal:
+                    self.speaker = on
+                    self.apply()
+                self.speaker = on
+                self.changed("Speaker")
+            elif member == "SetMuted":
+                if self.hal_on:
+                    self.hal.set_muted(on)
+                elif self.active and not self.hal:
+                    cset("Voice Call Mic Mute", "on" if on else "off")
+                self.muted = on
+                self.changed("Muted")
+        except OSError as e:
+            log(f"  {member}: {e}")
+            invocation.return_dbus_error("org.mobarchy.CallAudio.Failed", str(e))
+            return
         invocation.return_value(None)
 
     def get_property(self, conn, sender, path, iface, name):

@@ -26,9 +26,12 @@
  *   of Android 17.)
  * - vendor.google.whitechapel.audio.extension.IAudioExtension/default: Pixel's audio HAL's
  *   extension. The sensor HAL waits for it while activating its sensors (to tell the audio
- *   HAL, which runs the ultrasound proximity sensor, whether the display is always on). The
- *   container runs no audio HAL (sound is the Linux side's), so: a sensor handler that
- *   accepts that, and nothing else supported.
+ *   HAL, which runs the ultrasound proximity sensor, whether the display is always on): a
+ *   sensor handler that accepts that, and nothing else supported. Offered also where the
+ *   container runs Pixel's audio HAL (comet, for calls): that HAL registers its own only
+ *   after its start, which waits for sensorservice, which waits for the sensor HAL, which
+ *   waits for this. Without it the three waited for each other for ever (2026-11-23); the
+ *   HAL's, when it comes, takes the name over.
  * - package_native: the package manager, for native code. sensorservice asks it for the
  *   device's features (whether it is a car): none.
  * - batterystats: the battery history. sensorservice notes each sensor it starts and stops

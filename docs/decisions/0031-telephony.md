@@ -73,6 +73,34 @@ timeout during a call. The display is not turned off: off, comet's touchscreen s
 reporting, and a cheek's touches were never released. The compositor then kept them down
 after the call, and nothing but the Phone app took a tap until another call came.
 
+## Through Pixel's audio HAL (2026-11-23)
+
+People called heard themselves: an echo at the far end, on the earpiece too. Routed
+directly, a call has none of the device's call tuning; the echo cancelling, the noise
+suppression and the levels are Fortemedia's, which Pixel's audio HAL loads into AoC
+(`/vendor/etc/aoc/*.dat` through `/dev/acd-audio_{input,output}_tuning`) when it starts a
+call. So the container now runs that HAL (`android.hardware.audio.service-aidl.aoc`, from
+comet.rc; its device nodes in device.toml), and `call-audio` asks it for the call as
+Android's audio framework does, over binder (python-gbinder):
+
+- from alerting or active on: `ITelephony.switchAudioMode` and `IModule.updateAudioMode`
+  IN_CALL, `setTelecomConfig` (the voice volume), `setMicMute`, and two patches
+  (`setAudioPatch`): the microphone to the telephony uplink, and the telephony downlink to
+  the earpiece or the speaker (Speaker swaps that patch);
+- at the end: the patches reset, the mode NORMAL.
+
+Pixel's HAL starts the call in AoC itself ("Start voice call") and its routes are its own:
+`call-audio` then touches no mixer control. The two together crashed AoC (its microphone
+capture asserted on an empty microphone mask; the watchdog restarted it, ~20 s without
+sound). Without the HAL (the container not up) the direct route above is the fallback.
+
+The HAL's start waits for sensorservice, sensorservice for the sensor HAL, and the sensor
+HAL for `IAudioExtension`, which the HAL registers only after its start: the stand-in from
+`mobarchy-android-services` stays offered, and the HAL's takes the name over.
+
+The port config ids `call-audio` patches (`dumpsys` of `IModule/default`) are constants in
+it, as comet's mixer paths were.
+
 ## Open
 
 - **The microphone in a call** is routed (EP4, the uplink) but not yet confirmed by someone

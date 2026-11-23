@@ -5,6 +5,9 @@
 import /vendor/etc/init/cbd.rc
 import /vendor/etc/init/rfsd.rc
 import /vendor/etc/init/rild_exynos.rc
+# Pixel's audio HAL: calls go through it as on Android, with its telephony tuning (echo
+# cancelling, noise suppression, the earpiece's and speaker's levels): ADR 0031
+import /vendor/etc/init/android.hardware.audio.service-aidl.aoc.rc
 
 on post-fs-data
     # The vendor's directories for the radio (from vendor init.zumapro.board.rc).
@@ -34,6 +37,7 @@ on mobarchy-start
     start init.shared_modem_platform
     start vendor.modem_ml_svc_sit
     start vendor.google.radioext@1.0
+    start vendor.audio-hal-aidl
     # (which partition cbd boots the modem from: the vendor's cbd.rc sets it "on fs" and as
     # the slot's suffix is known, both of which come after this here. Unset, cbd's arguments
     # could not be made and its first start failed, to be tried again by init 5 s later:

@@ -31,6 +31,7 @@ gnome-keyring
 accountsservice
 # (keyring-setup creates the default keyring through GNOME Keyring's D-Bus API)
 python-gobject
+python-gbinder
 # Audio: PipeWire with the PulseAudio and ALSA interfaces apps use
 pipewire
 wireplumber

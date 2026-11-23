@@ -96,6 +96,11 @@ modem_img = "modem"
 "/dev/umts_dm0" = ["0660", "system", "system"]
 "/dev/oem_ipc*" = ["0660", "radio", "radio"]
 "/dev/oem_test" = ["0660", "radio", "radio"]
+# Pixel's audio HAL (calls through it, ADR 0031): the sound card and AoC's audio channels
+# (its tuning, which holds the calls' echo cancelling, among them; /dev/aoc is below)
+"/dev/snd/*" = ["0660", "system", "audio"]
+"/dev/acd-audio_*" = ["0660", "system", "audio"]
+"/dev/acd-mel_processor" = ["0660", "system", "audio"]
 
 # the cameras (LWIS: sensors, OIS, flash, the ISP blocks), and what the camera HAL works
 # with: the GXP and TPU, and the DMA-BUF heaps for buffers
