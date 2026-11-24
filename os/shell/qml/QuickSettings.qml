@@ -99,6 +99,8 @@ Sheet {
         lookedLongEnough = false
         if (bluetoothInView)
             lookingTimer.restart()
+        // and others find the phone (a car that looks for phones) while the page is in view
+        bluetooth.setVisible(bluetoothInView)
     }
     Timer { id: lookingTimer; interval: 30000; onTriggered: quick.lookedLongEnough = true }
     readonly property bool lookingForDevices: bluetoothInView && !lookedLongEnough
@@ -1158,12 +1160,79 @@ Sheet {
                     Text {
                         width: parent.width
                         visible: !quick.rfkill.bluetoothEnabled || !quick.bluetooth.available
+                                 || (quick.bluetooth.visible && !pairingCard.visible)
                         text: quick.rfkill.flightMode ? qsTr("Flight mode is on.")
                             : !quick.rfkill.bluetoothEnabled ? qsTr("Bluetooth is off.")
-                            : qsTr("Starting Bluetooth …")
+                            : !quick.bluetooth.available ? qsTr("Starting Bluetooth …")
+                            : qsTr("Visible to other devices as “%1” while this page is open.").arg(quick.bluetooth.name)
                         wrapMode: Text.Wrap
                         color: Theme.muted
                         font { family: Theme.font; pixelSize: 13 }
+                    }
+
+                    // A pairing that waits for the owner.
+                    Rectangle {
+                        id: pairingCard
+                        readonly property var pairing: quick.bluetooth.pairing
+                        visible: pairing.path !== undefined
+                        width: parent.width
+                        height: pairingColumn.implicitHeight + 32
+                        radius: 12
+                        color: Theme.panel
+                        border.color: Theme.accent
+                        Column {
+                            id: pairingColumn
+                            anchors { left: parent.left; right: parent.right; margins: 16; verticalCenter: parent.verticalCenter }
+                            spacing: 12
+                            Text {
+                                width: parent.width
+                                text: qsTr("Pair with %1?").arg(pairingCard.pairing.name ?? "")
+                                wrapMode: Text.Wrap
+                                color: Theme.fg
+                                font { family: Theme.font; pixelSize: 15; bold: true }
+                            }
+                            Text {
+                                visible: text.length > 0
+                                text: pairingCard.pairing.code ?? ""
+                                color: Theme.accent
+                                font { family: Theme.font; pixelSize: 30; bold: true; letterSpacing: 4 }
+                            }
+                            Text {
+                                width: parent.width
+                                visible: (pairingCard.pairing.code ?? "") !== ""
+                                text: pairingCard.pairing.answer ? qsTr("The other device should show the same code.")
+                                                                 : qsTr("Type this code on the device, then Enter.")
+                                wrapMode: Text.Wrap
+                                color: Theme.muted
+                                font { family: Theme.font; pixelSize: 12 }
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                spacing: 10
+                                Repeater {
+                                    model: pairingCard.pairing.answer ? [false, true] : [false]
+                                    delegate: Rectangle {
+                                        id: pairingButton
+                                        required property bool modelData
+                                        width: pairingLabel.implicitWidth + 36; height: 40; radius: 20
+                                        color: modelData ? Theme.accent : pairingTap.pressed ? Theme.line : "transparent"
+                                        border.color: modelData ? Theme.accent : Theme.line
+                                        Text {
+                                            id: pairingLabel
+                                            anchors.centerIn: parent
+                                            text: pairingButton.modelData ? qsTr("Pair") : qsTr("Cancel")
+                                            color: pairingButton.modelData ? Theme.bg : Theme.fg
+                                            font { family: Theme.font; pixelSize: 14 }
+                                        }
+                                        MouseArea {
+                                            id: pairingTap
+                                            anchors.fill: parent
+                                            onClicked: quick.bluetooth.answerPairing(pairingButton.modelData)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     ListView {

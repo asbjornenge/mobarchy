@@ -28,24 +28,33 @@ QDBusConnection bus() { return QDBusConnection::systemBus(); }
 
 }  // namespace
 
-// The pairing agent BlueZ calls during pairing. It registers as NoInputNoOutput, so pairing
-// is "just works"; it accepts what the owner started from the shell, and services of
-// devices that are already paired.
+// The pairing agent BlueZ calls during pairing. It registers as DisplayYesNo: devices
+// without a display or keys still pair "just works", a car or a computer shows a code for the
+// owner to compare, a keyboard gets one to type. Only for what the owner started from the
+// shell, or while the phone is visible.
 class BluetoothAgent : public QObject, protected QDBusContext
 {
     Q_OBJECT
 
 public:
-    BluetoothAgent(Bluetooth *bt, const QSet<QString> *busy) : QObject(bt), m_bt(bt), m_busy(busy) {}
+    explicit BluetoothAgent(Bluetooth *bt) : QObject(bt), m_bt(bt) {}
 
-    bool started(const QDBusObjectPath &device) const { return m_busy->contains(device.path()); }
     void reject(const QString &why)
     {
         sendErrorReply(QStringLiteral("org.bluez.Error.Rejected"), why);
     }
+    // The reply comes with the owner's answer.
+    void ask(const QDBusObjectPath &device, const QString &code)
+    {
+        if (!m_bt->mayPair(device.path())) {
+            reject(QStringLiteral("pairing not started on this phone"));
+            return;
+        }
+        setDelayedReply(true);
+        m_bt->askPairing(device.path(), code, message());
+    }
 
     Bluetooth *m_bt;
-    const QSet<QString> *m_busy;
 };
 
 class BluetoothAgentAdaptor : public QDBusAbstractAdaptor
@@ -59,23 +68,35 @@ public:
 public slots:
     void Release() {}
     QString RequestPinCode(const QDBusObjectPath &) { m_a->reject(QStringLiteral("PIN codes are not supported yet")); return {}; }
-    void DisplayPinCode(const QDBusObjectPath &, const QString &) { m_a->reject(QStringLiteral("not supported yet")); }
-    uint RequestPasskey(const QDBusObjectPath &) { m_a->reject(QStringLiteral("passkeys are not supported yet")); return 0; }
-    void DisplayPasskey(const QDBusObjectPath &, uint, ushort) {}
-    void RequestConfirmation(const QDBusObjectPath &device, uint)
+    void DisplayPinCode(const QDBusObjectPath &device, const QString &code)
     {
-        if (!m_a->started(device))
+        if (m_a->m_bt->mayPair(device.path()))
+            m_a->m_bt->showCode(device.path(), code);
+        else
             m_a->reject(QStringLiteral("pairing not started on this phone"));
     }
+    uint RequestPasskey(const QDBusObjectPath &) { m_a->reject(QStringLiteral("this phone shows codes")); return 0; }
+    void DisplayPasskey(const QDBusObjectPath &device, uint code, ushort)
+    {
+        if (m_a->m_bt->mayPair(device.path()))
+            m_a->m_bt->showCode(device.path(), sixDigits(code));
+    }
+    void RequestConfirmation(const QDBusObjectPath &device, uint code) { m_a->ask(device, sixDigits(code)); }
     void RequestAuthorization(const QDBusObjectPath &device)
     {
-        if (!m_a->started(device))
-            m_a->reject(QStringLiteral("pairing not started on this phone"));
+        if (!m_a->m_bt->startedHere(device.path()))
+            m_a->ask(device, {});
     }
-    void AuthorizeService(const QDBusObjectPath &, const QString &) {}  // paired devices only reach this
+    void AuthorizeService(const QDBusObjectPath &device, const QString &)
+    {
+        if (!m_a->m_bt->paired(device.path()))
+            m_a->reject(QStringLiteral("not paired"));
+    }
     void Cancel() { m_a->m_bt->cancelPairing(); }
 
 private:
+    static QString sixDigits(uint code) { return QStringLiteral("%1").arg(code, 6, 10, QLatin1Char('0')); }
+
     BluetoothAgent *m_a;
 };
 
@@ -85,7 +106,7 @@ Bluetooth::Bluetooth(QObject *parent)
     qDBusRegisterMetaType<InterfaceMap>();
     qDBusRegisterMetaType<ObjectMap>();
 
-    auto *agent = new BluetoothAgent(this, &m_busy);
+    auto *agent = new BluetoothAgent(this);
     new BluetoothAgentAdaptor(agent);
     if (!bus().registerObject(AgentPath, agent))
         qWarning() << "bluetooth: cannot register the pairing agent object";
@@ -115,6 +136,9 @@ void Bluetooth::serviceDown()
     m_objects.clear();
     m_adapter.clear();
     m_busy.clear();
+    m_pairing.clear();
+    m_pairingRequest = {};
+    m_accepted.clear();
     rebuild();
 }
 
@@ -145,6 +169,8 @@ void Bluetooth::load()
             registerAgent();
         if (m_wantDiscovery)
             setDiscovery(true);
+        if (m_wantVisible)
+            setVisible(true);
         rebuild();
     });
 }
@@ -154,7 +180,7 @@ void Bluetooth::registerAgent()
     auto msg = QDBusMessage::createMethodCall(Service, QStringLiteral("/org/bluez"),
                                               QStringLiteral("org.bluez.AgentManager1"),
                                               QStringLiteral("RegisterAgent"));
-    msg << QVariant::fromValue(QDBusObjectPath(AgentPath)) << QStringLiteral("NoInputNoOutput");
+    msg << QVariant::fromValue(QDBusObjectPath(AgentPath)) << QStringLiteral("DisplayYesNo");
     auto *w = new QDBusPendingCallWatcher(bus().asyncCall(msg), this);
     connect(w, &QDBusPendingCallWatcher::finished, this, [](QDBusPendingCallWatcher *w) {
         w->deleteLater();
@@ -179,6 +205,8 @@ void Bluetooth::interfacesAdded(const QDBusObjectPath &path, const QMap<QString,
         registerAgent();
         if (m_wantDiscovery)
             setDiscovery(true);
+        if (m_wantVisible)
+            setVisible(true);
     }
     rebuild();
 }
@@ -197,6 +225,8 @@ void Bluetooth::interfacesRemoved(const QDBusObjectPath &path, const QStringList
         load();  // another adapter, if any
     }
     m_busy.remove(path.path());
+    if (interfaces.contains(DeviceIface) && m_pairing.value(QStringLiteral("path")) == path.path())
+        endPairing();
     rebuild();
 }
 
@@ -212,8 +242,22 @@ void Bluetooth::propertiesChanged(const QString &interface, const QVariantMap &c
     for (const QString &k : invalidated)
         props.remove(k);
     if (interface == AdapterIface && message.path() == m_adapter && changed.contains(QStringLiteral("Powered"))
-        && changed.value(QStringLiteral("Powered")).toBool() && m_wantDiscovery)
-        setDiscovery(true);
+        && changed.value(QStringLiteral("Powered")).toBool()) {
+        if (m_wantDiscovery)
+            setDiscovery(true);
+        if (m_wantVisible)
+            setVisible(true);
+    }
+    if (interface == DeviceIface && changed.contains(QStringLiteral("Paired"))) {
+        if (m_pairing.value(QStringLiteral("path")) == message.path())
+            endPairing();
+        // Paired from the other side: trusted, as one paired from here, so it may connect by
+        // itself next time.
+        if (changed.value(QStringLiteral("Paired")).toBool() && m_accepted == message.path()) {
+            m_accepted.clear();
+            trust(message.path());
+        }
+    }
     rebuild();
 }
 
@@ -311,6 +355,8 @@ void Bluetooth::call(const QString &path, const QString &interface, const QStrin
         w->deleteLater();
         if (w->isError()) {
             m_busy.remove(path);
+            if (m_pairing.value(QStringLiteral("path")) == path)
+                endPairing();
             rebuild();
             if (w->error().name() != QLatin1String("org.bluez.Error.AuthenticationCanceled"))
                 emit failed(nameOf(path), what + QStringLiteral(": ") + w->error().message());
@@ -318,9 +364,7 @@ void Bluetooth::call(const QString &path, const QString &interface, const QStrin
         }
         if (method == QLatin1String("Pair")) {
             // Trusted: it may connect by itself next time, without asking.
-            auto trust = QDBusMessage::createMethodCall(Service, path, PropertiesIface, QStringLiteral("Set"));
-            trust << DeviceIface << QStringLiteral("Trusted") << QVariant::fromValue(QDBusVariant(true));
-            bus().asyncCall(trust);
+            trust(path);
             call(path, DeviceIface, QStringLiteral("Connect"), tr("Connecting failed"));
             return;
         }
@@ -362,7 +406,90 @@ void Bluetooth::forget(const QString &path)
 void Bluetooth::cancelPairing()
 {
     m_busy.clear();
-    rebuild();
+    m_accepted.clear();
+    endPairing();
+}
+
+bool Bluetooth::visible() const
+{
+    return m_objects.value(m_adapter).value(AdapterIface).value(QStringLiteral("Discoverable")).toBool();
+}
+
+QString Bluetooth::name() const
+{
+    return m_objects.value(m_adapter).value(AdapterIface).value(QStringLiteral("Alias")).toString();
+}
+
+void Bluetooth::setVisible(bool on)
+{
+    m_wantVisible = on;
+    if (!on && !m_pairing.isEmpty() && !startedHere(m_pairing.value(QStringLiteral("path")).toString()))
+        answerPairing(false);
+    if (m_adapter.isEmpty() || (on && !powered()) || on == visible())
+        return;
+    // (BlueZ's own timeout, three minutes, also ends it.)
+    auto msg = QDBusMessage::createMethodCall(Service, m_adapter, PropertiesIface, QStringLiteral("Set"));
+    msg << AdapterIface << QStringLiteral("Discoverable") << QVariant::fromValue(QDBusVariant(on));
+    bus().asyncCall(msg);
+}
+
+bool Bluetooth::paired(const QString &path) const
+{
+    return m_objects.value(path).value(DeviceIface).value(QStringLiteral("Paired")).toBool();
+}
+
+void Bluetooth::trust(const QString &path)
+{
+    auto msg = QDBusMessage::createMethodCall(Service, path, PropertiesIface, QStringLiteral("Set"));
+    msg << DeviceIface << QStringLiteral("Trusted") << QVariant::fromValue(QDBusVariant(true));
+    bus().asyncCall(msg);
+}
+
+void Bluetooth::askPairing(const QString &path, const QString &code, const QDBusMessage &request)
+{
+    if (!m_pairing.isEmpty())
+        answerPairing(false);  // one at a time: the newer
+    m_pairingRequest = request;
+    m_pairing = {{QStringLiteral("path"), path}, {QStringLiteral("name"), nameOf(path)},
+                 {QStringLiteral("code"), code}, {QStringLiteral("answer"), true}};
+    emit changed();
+}
+
+void Bluetooth::showCode(const QString &path, const QString &code)
+{
+    if (m_pairing.value(QStringLiteral("answer")).toBool())
+        answerPairing(false);
+    m_pairing = {{QStringLiteral("path"), path}, {QStringLiteral("name"), nameOf(path)},
+                 {QStringLiteral("code"), code}, {QStringLiteral("answer"), false}};
+    emit changed();
+}
+
+void Bluetooth::answerPairing(bool accept)
+{
+    if (m_pairing.isEmpty())
+        return;
+    const QString path = m_pairing.value(QStringLiteral("path")).toString();
+    if (!m_pairing.value(QStringLiteral("answer")).toBool()) {
+        // a code shown: there is only giving up
+        if (!accept)
+            bus().asyncCall(QDBusMessage::createMethodCall(Service, path, DeviceIface,
+                                                           QStringLiteral("CancelPairing")));
+    } else if (accept) {
+        if (!startedHere(path))
+            m_accepted = path;
+        bus().send(m_pairingRequest.createReply());
+    } else {
+        bus().send(m_pairingRequest.createErrorReply(QStringLiteral("org.bluez.Error.Rejected"),
+                                                     QStringLiteral("refused by the owner")));
+    }
+    endPairing();
+}
+
+void Bluetooth::endPairing()
+{
+    m_pairing.clear();
+    m_pairingRequest = {};
+    emit changed();
 }
 
 #include "bluetooth.moc"
