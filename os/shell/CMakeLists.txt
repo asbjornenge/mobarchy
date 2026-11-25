@@ -41,6 +41,7 @@ qt_add_qml_module(mobarchy-shell
         src/agent.cpp src/agent.h
         src/appstore.cpp src/appstore.h
         src/bluetooth.cpp src/bluetooth.h
+        src/bluetoothplayer.cpp src/bluetoothplayer.h
         src/camera.cpp src/camera.h
         src/haptics.cpp src/haptics.h
         src/geolocation.cpp src/geolocation.h

@@ -197,6 +197,7 @@ QtObject {
     readonly property Rfkill rfkill: Rfkill {}
     readonly property Bluetooth bluetooth: Bluetooth {}
     readonly property MediaPlayers media: MediaPlayers {}
+    readonly property BluetoothPlayer bluetoothPlayer: BluetoothPlayer { bluetooth: shell.bluetooth; media: shell.media }
     readonly property Torch torch: Torch {}
     readonly property Haptics haptics: Haptics {}
     readonly property Fingerprint fingerprint: Fingerprint {}

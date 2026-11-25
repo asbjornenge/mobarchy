@@ -41,6 +41,7 @@ public:
     explicit Bluetooth(QObject *parent = nullptr);
 
     bool available() const { return !m_adapter.isEmpty(); }
+    QString adapter() const { return m_adapter; }
     bool powered() const;
     bool discovering() const;
     QVariantList devices() const { return m_devices; }
