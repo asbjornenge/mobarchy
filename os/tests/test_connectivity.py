@@ -142,3 +142,20 @@ def test_mobile_data_is_let_go_once_wifi_has_worked_for_a_while():
     assert c.mobile_wanted(links, 100, 100 + c.CALM - 1) == (100, True)
     assert c.mobile_wanted(links, 100, 100 + c.CALM) == (100, False)
     assert c.mobile_wanted(kinds(wlan0="validated"), 100, 500) == (100, False)
+
+
+def test_an_address_gone_for_a_while_is_lost_once():
+    a = c.Addresses()
+    a.follow({"192.0.2.1", "192.0.2.2"}, 0)
+    a.follow({"192.0.2.1"}, 100)
+    assert a.lost(100 + c.GONE - 1) == []
+    assert a.lost(100 + c.GONE) == ["192.0.2.2"]
+    assert a.lost(1000) == []
+
+
+def test_an_address_that_comes_back_is_not_lost():
+    a = c.Addresses()
+    a.follow({"192.0.2.1"}, 0)
+    a.follow(set(), 100)
+    a.follow({"192.0.2.1"}, 105)
+    assert a.lost(200) == []

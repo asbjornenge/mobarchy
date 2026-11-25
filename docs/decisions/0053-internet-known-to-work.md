@@ -54,6 +54,13 @@ NetworkMonitor and data stall recovery:
   Wi-Fi that carries nothing with its own icon, the network's kind (5G) when the internet
   goes over mobile though Wi-Fi is connected, and "!" by mobile data that is up but dead.
 
+- **A lost address's connections are closed** (2026-11-25). An address away for 10 s (a link
+  gone, mobile data let go) can answer nothing more; its TCP connections are closed with an
+  error (`ss -K`, the kernel's SOCK_DESTROY, as Android does), so programs connect again.
+  Left alone they hung: after a change from mobile data to Wi-Fi, Spotify's service took every
+  "play" and played nothing for minutes, its connection on the address that was gone; closed,
+  it was connected again in 2 s. Seen since on both mobile data and Wi-Fi going.
+
 ## Consequences
 
 - The probes tell two companies that a phone is on the net (an address, a user agent, no

@@ -348,8 +348,39 @@ class Ofono:
             self.set(modem, "org.ofono.Modem", "Online", True)
 
 
+def local_addresses() -> set[str]:
+    """The addresses the phone has (but loopback's and link-local ones)."""
+    out = run("ip", "-j", "address", quiet=True)
+    if not out:
+        raise OSError("no addresses read")
+    return {a["local"] for link in json.loads(out) for a in link.get("addr_info", [])
+            if a.get("scope") == "global" and "local" in a}
+
+
+class Addresses:
+    """The addresses that went away, and when they count as lost: not back within GONE."""
+
+    def __init__(self):
+        self.present: set[str] = set()
+        self.gone: dict[str, float] = {}
+
+    def follow(self, present: set[str], t: float) -> None:
+        for a in self.present - present:
+            self.gone[a] = t
+        for a in present:
+            self.gone.pop(a, None)
+        self.present = present
+
+    def lost(self, t: float) -> list[str]:
+        out = sorted(a for a, since in self.gone.items() if t - since >= GONE)
+        for a in out:
+            del self.gone[a]
+        return out
+
+
 class Watch:
     def __init__(self):
+        self.addresses = Addresses()
         self.urls = probes()
         self.links: dict[str, dict] = {}    # iface: metric, state, fails, probed, recovery
         self.used: str | None = None
@@ -495,7 +526,24 @@ class Watch:
                 raise SystemExit("ip monitor ended")
         return True
 
+    def drop_lost(self, changed: bool) -> None:
+        """The connections from an address that is gone closed (with an error), as Android
+        does when a network goes: nothing can answer them, and left alone they hang for a
+        quarter of an hour or for good, their programs not knowing (Spotify took "play" and
+        played nothing, its connection still on mobile data's address, 2026-11-25)."""
+        if not changed and not self.addresses.gone:
+            return
+        try:
+            self.addresses.follow(local_addresses(), now())
+        except (OSError, ValueError) as e:
+            log(f"addresses: {e}")
+            return
+        for a in self.addresses.lost(now()):
+            log(f"{'an IPv6' if ':' in a else 'an IPv4'} address is gone: its connections closed")
+            run("ss", "-K", "-t", "src", f"[{a}]" if ":" in a else a, quiet=True)
+
     def tick(self, routes_changed: bool) -> None:
+        self.drop_lost(routes_changed)
         on = self.on = screen_on()
         gap = now() - time.monotonic()
         woke = on and (gap - self.clock_gap > 5 or not self.was_on)
