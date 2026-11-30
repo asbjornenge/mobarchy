@@ -21,6 +21,8 @@ public:
     Q_INVOKABLE QString dispatch(const QString &args);
     // A query, as JSON ("activewindow", "clients"); null if Hyprland can't be asked
     Q_INVOKABLE QVariant query(const QString &what);
+    // A command of Mobarchy's plugin ("mobarchy-textinput"), and its answer
+    Q_INVOKABLE QString command(const QString &name) { return QString::fromUtf8(request(name.toUtf8())).trimmed(); }
 
 signals:
     // a window went fullscreen, or came out of it (on the workspace in view)

@@ -15,6 +15,7 @@ LayerWindow {
     required property Keyboard keyboard
     // (the on-screen keyboard's: its recent emoji, and typing one the way it does)
     required property KeyboardPanel panel
+    required property Hyprland hyprland
 
     shown: false
     width: Math.min(Screen.width - 32, 560)
@@ -40,12 +41,33 @@ LayerWindow {
     function open() {
         query = ""
         chosen = 0
-        noField = !keyboard.grabKeys()
-        shown = true
-        if (noField)
-            noFieldTimer.restart()
+        noField = false
+        if (keyboard.grabKeys()) {
+            shown = true
+            return
+        }
+        // No field, as the shell knows it: the app may have one that it has not said is in
+        // use (seen after the phone was left a while; switching apps brought it back). The
+        // focus is given to the app again, which has it say so, and the field is looked for
+        // once more. What stood is logged: the cause is not known yet.
+        console.warn("emoji picker: no field (input method " + (keyboard.supported ? "there" : "missing")
+                     + ", active " + keyboard.active + "); the app's text inputs: "
+                     + hyprland.command("mobarchy-textinput"))
+        retry.restart()
+    }
+    Timer {
+        id: retry
+        interval: 250
+        onTriggered: {
+            picker.noField = !picker.keyboard.grabKeys()
+            console.warn("emoji picker: after the focus was given again, " + (picker.noField ? "still no field" : "a field"))
+            picker.shown = true
+            if (picker.noField)
+                noFieldTimer.restart()
+        }
     }
     function close() {
+        retry.stop()
         keyboard.releaseKeys()
         shown = false
     }

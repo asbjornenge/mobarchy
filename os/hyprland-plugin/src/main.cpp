@@ -94,6 +94,7 @@ std::set<std::string> g_shownLayers;                     // and the layer surfac
 std::map<std::string, std::set<std::string>> g_layersLast;
 std::set<std::string> g_lit;                             // monitors that drew a frame since they came on
 std::vector<CHyprSignalListener> g_listeners;
+SP<SHyprCtlCommand> g_textInputCommand;
 SP<CEventLoopTimer>              g_tick;                 // asks for the turning monitors' frames
 
 // (a frame asked for while one is out can be lost, on the inner screen at least: frames are
@@ -531,6 +532,27 @@ void mendTextInputs()
     relay.onKeyboardFocus(focus);
 }
 
+// "mobarchy-textinput" (hyprctl, the shell's emoji picker with no field found): how the app in
+// front's text inputs stand, then the focus given again, which enters them all and lets the app
+// say again which field is typed in. As switching to another app and back, which brought the
+// field back when it was gone after the phone had been left a while (the picker said "tap a
+// text field first" with the cursor in one, 2026-11-30): with a text input on the surface,
+// which mendTextInputs leaves alone.
+std::string textInputCommand(eHyprCtlOutputFormat, std::string)
+{
+    const auto focus = Desktop::focusState()->surface();
+    auto&      relay = g_pInputManager->m_relay;
+    CTextInput*       focused = relay.getFocusedTextInput();
+    const std::string state   = std::format("focus:{} inputmethod:{} textinput:{} enabled:{}", focus ? 1 : 0,
+                                            relay.m_inputMethod.expired() ? 0 : 1, focused ? 1 : 0,
+                                            focused && focused->isEnabled() ? 1 : 0);
+    if (focus && !relay.m_inputMethod.expired()) {
+        relay.onKeyboardFocus(nullptr);
+        relay.onKeyboardFocus(focus);
+    }
+    return state;
+}
+
 } // namespace
 
 APICALL EXPORT std::string PLUGIN_API_VERSION()
@@ -554,6 +576,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle)
 
     g_holdMs = makeShared<Config::Values::CIntValue>("plugin:mobarchy:hold_ms", "How long a finger is held still on an app before the shell is told (ms)", 450);
     HyprlandAPI::addConfigValueV2(g_handle, g_holdMs);
+
+    g_textInputCommand = HyprlandAPI::registerHyprCtlCommand(g_handle, SHyprCtlCommand{"mobarchy-textinput", true, textInputCommand});
 
     g_tick = makeShared<CEventLoopTimer>(std::nullopt, [](SP<CEventLoopTimer>, void*) { tick(); }, nullptr);
     g_pEventLoopManager->addTimer(g_tick);
@@ -596,6 +620,9 @@ APICALL EXPORT void PLUGIN_EXIT()
 {
     // (the listeners go with the plugin: one left behind would call into its unloaded code)
     g_listeners.clear();
+    if (g_textInputCommand)
+        HyprlandAPI::unregisterHyprCtlCommand(g_handle, g_textInputCommand);
+    g_textInputCommand.reset();
     g_pEventLoopManager->removeTimer(g_tick);
     g_tick.reset();
     g_pEventLoopManager->removeTimer(g_holdTimer);
