@@ -47,6 +47,7 @@ LayerWindow {
         player.stop()
         swell.stop()
         buzz.stop()
+        screen.haptics.stop()
         giveUp.stop()
         if (savedVolume >= 0 && volume.available) {
             volume.volume = savedVolume

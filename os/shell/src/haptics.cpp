@@ -27,6 +27,12 @@ bool testBit(const unsigned long *bits, int n)
 Haptics::Haptics(QObject *parent)
     : QObject(parent)
 {
+    m_stop.setSingleShot(true);
+    connect(&m_stop, &QTimer::timeout, this, [this] {
+        if (m_playing >= 0)
+            write(m_playing, 0);
+        m_playing = -1;
+    });
 }
 
 Haptics::~Haptics()
@@ -107,27 +113,49 @@ bool Haptics::open()
 void Haptics::click()
 {
     if (open())
-        play(m_click);
+        play(m_click, ClickMs);
 }
 
 void Haptics::tick()
 {
     if (open())
-        play(m_tick);
+        play(m_tick, TickMs);
 }
 
 void Haptics::buzz()
 {
     if (open() && m_buzz >= 0)
-        play(m_buzz);
+        play(m_buzz, BuzzMs);
 }
 
-void Haptics::play(int effect)
+void Haptics::stop()
+{
+    m_stop.stop();
+    if (m_fd < 0)
+        return;
+    for (int effect : {m_click, m_tick, m_buzz}) {
+        if (effect >= 0)
+            write(effect, 0);
+    }
+    m_playing = -1;
+}
+
+void Haptics::play(int effect, int ms)
+{
+    // (one at a time: the one before is stopped, not left to its timer)
+    if (m_playing >= 0 && m_playing != effect)
+        write(m_playing, 0);
+    write(effect, 1);
+    m_playing = effect;
+    m_stop.start(ms + 50);
+}
+
+void Haptics::write(int effect, int value)
 {
     input_event ev = {};
     ev.type = EV_FF;
     ev.code = uint16_t(effect);
-    ev.value = 1;
+    ev.value = value;
     if (::write(m_fd, &ev, sizeof ev) != sizeof ev)
-        qWarning("haptics: can't play an effect");
+        qWarning("haptics: can't %s an effect", value ? "play" : "stop");
 }

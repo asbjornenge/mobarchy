@@ -56,6 +56,7 @@ QtObject {
     readonly property EmojiPicker emojiPicker: EmojiPicker {
         keyboard: shell.keyboard
         panel: shell.keyboardPanel
+        hyprland: shell.hyprland
     }
 
     // --- laptop mode -----------------------------------------------------------------------
@@ -542,6 +543,8 @@ QtObject {
         interval: 1500; repeat: true; triggeredOnStart: true
         running: shell.ringing && !shell.ringerSilenced
         onTriggered: shell.haptics.buzz()
+        // (answered, refused or gone: the buzz stops now, not when its time is up)
+        onRunningChanged: if (!running) shell.haptics.stop()
     }
 
     // A missed call: a notification (the caller by name, if a contact); a tap opens Phone.
