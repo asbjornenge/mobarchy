@@ -259,7 +259,7 @@ def swipe(x1: float, y1: float, x2: float, y2: float, duration_ms: int = 300) ->
 @tool(Risk.ACT, "Type text", screen=True)
 def type_text(text: str) -> str:
     """Type text into the focused window, as if typed on a keyboard."""
-    _run(["wtype", "--", text])
+    _keyboard("typeText", "s", text)
     return "ok"
 
 
@@ -267,15 +267,17 @@ def type_text(text: str) -> str:
 def press_key(key: str, modifiers: list[str] | None = None) -> str:
     """Press a key by XKB keysym name, e.g. Return, BackSpace, Escape, Tab, Up, a.
     modifiers: any of shift, ctrl, alt, logo."""
-    mods = modifiers or []
-    cmd = ["wtype"]
-    for m in mods:
-        cmd += ["-M", m]
-    cmd += ["-k", key]
-    for m in reversed(mods):
-        cmd += ["-m", m]
-    _run(cmd)
+    _keyboard("pressKey", "sas", key, str(len(modifiers or [])), *(modifiers or []))
     return "ok"
+
+
+def _keyboard(method: str, signature: str, *args: str) -> None:
+    """The shell's keyboard (org.mobarchy.Keyboard): it types as the on-screen keyboard does,
+    through the input method or its one virtual keyboard in the owner's layout. (wtype made a
+    keyboard per call with a keymap of its own: Chromium lost the field, and X11 apps, 1Password,
+    read Escape for the first letter.)"""
+    _run(["busctl", "--user", "call", "org.mobarchy.Shell", "/org/mobarchy/Keyboard",
+          "org.mobarchy.Keyboard", method, signature, *args])
 
 
 @tool(Risk.ACT, "Launch app", screen=True)

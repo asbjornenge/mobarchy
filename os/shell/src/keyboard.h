@@ -117,6 +117,16 @@ public:
 public slots:
     // (D-Bus, from Hyprland's ⌘+Space bind) the emoji search, typed into from the keyboard
     Q_SCRIPTABLE void emojiSearch() { emit emojiSearchAsked(); }
+    // (D-Bus, the agent's type_text and press_key: ADR 0010) Text typed into the focused field
+    // as the on-screen keyboard types it: through the input method where the app has a field
+    // (Chromium, Qt, GTK), else as keys of the shell's one virtual keyboard, the owner's own
+    // layout (an X11 app). Not wtype's: it made a keyboard of its own per call, with a keymap
+    // of the text's letters on low keycodes; X11 apps (1Password) read them in the owner's
+    // layout (the first, keycode 9, is Escape), and Chromium lost the field each time.
+    Q_SCRIPTABLE void typeText(const QString &text);
+    // a key by its xkb name or character (Return, Tab, Escape, a), with modifiers
+    // ("ctrl", "alt", "shift", "logo")
+    Q_SCRIPTABLE void pressKey(const QString &key, const QStringList &modifiers);
 
 signals:
     void visibleChanged();

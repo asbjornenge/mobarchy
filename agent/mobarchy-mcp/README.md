@@ -25,7 +25,7 @@ The Mobarchy OS tool layer: an MCP server that runs on the phone inside the user
 - **Risk levels and policy** (`policy.py`, [ADR 0004](../../docs/decisions/0004-compositor-agnostic-tool-api.md)). Every tool declares `read`, `act` or `confirm`, and the policy in `/etc/mobarchy/policy.toml` is enforced before the tool runs. `confirm` is denied by default until there is an on-device confirmation UI. The risk level is published in the tool's `_meta["mobarchy/risk"]` and in the MCP annotations.
 - **Compositor adapters** (`compositor/`). Tools use the `Compositor` interface. `hyprland.py` is the only adapter today.
 - **Touch through uinput** (`touch.py`). The server creates a virtual multitouch screen, which works under any compositor and on any device. It needs `/dev/uinput` access: the session user must be in the `input` group (see `os/rootfs/etc/udev/rules.d/`).
-- **Text and keys through `wtype`** (Wayland virtual-keyboard protocol). **Screenshots through `grim`** (wlr-screencopy).
+- **Text and keys through the shell's keyboard** (`org.mobarchy.Keyboard` typeText and pressKey: the input method, or its one virtual keyboard in the owner's layout; not wtype, whose keymap per call X11 apps misread). **Screenshots through `grim`** (wlr-screencopy).
 
 ## Running
 

@@ -392,6 +392,29 @@ void Keyboard::key(const QString &name)
         pressKeysym(sym);
 }
 
+void Keyboard::typeText(const QString &text)
+{
+    // (not into the shell's own fields being typed into from the screen: the app's)
+    if (m_capturing)
+        return;
+    type(text);
+}
+
+void Keyboard::pressKey(const QString &key, const QStringList &modifiers)
+{
+    if (m_capturing)
+        return;
+    int mods = 0;
+    for (const QString &m : modifiers) {
+        const QString name = m.toLower();
+        mods |= name == QLatin1String("ctrl") || name == QLatin1String("control") ? 1
+              : name == QLatin1String("alt") ? 2
+              : name == QLatin1String("logo") || name == QLatin1String("super") ? 4
+              : name == QLatin1String("shift") ? 8 : 0;
+    }
+    press(key, mods);
+}
+
 void Keyboard::press(const QString &key, int mods)
 {
     if (m_capturing) {
