@@ -6,6 +6,7 @@
     mobarchy-agent setup AGENT [--json]     install / log in (opens the browser)
     mobarchy-agent conversations [--json]   the conversations, newest first
     mobarchy-agent live setup|token [--json]  Frigg live: the ElevenLabs agent, a conversation's token
+    mobarchy-agent later add|list|cancel|run|restore  tasks the agent sets for itself, later
     mobarchy-agent conversation new|open ID|show [ID] [--json]
     mobarchy-agent transcribe FILE.wav [--json] [--language no]   speech to text, on the phone
     mobarchy-agent setup voice              download the speech model
@@ -42,7 +43,8 @@ def _printer(as_json: bool):
         nonlocal failed
         failed |= e.kind == "error"
         if as_json:
-            print(json.dumps({"kind": e.kind, "text": e.text}, ensure_ascii=False), flush=True)
+            print(json.dumps({"kind": e.kind, "text": e.text, **({"screen": True} if e.screen else {})},
+                             ensure_ascii=False), flush=True)
         elif e.kind != "done" or e.text:
             print(f"{PREFIX.get(e.kind, '')} {e.text}", flush=True)
 
@@ -215,6 +217,36 @@ def cmd_talk(argv: list[str]) -> int:
     return asyncio.run(talk.main(wake=args.wake, enroll=args.enroll))
 
 
+def cmd_later(argv: list[str]) -> int:
+    from . import later
+    p = argparse.ArgumentParser(prog="mobarchy-agent later")
+    sub = p.add_subparsers(dest="what", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("minutes", type=float, nargs="?")
+    a.add_argument("task")
+    a.add_argument("--at")
+    a.add_argument("--json", action="store_true")
+    for name in ("list", "restore"):
+        sub.add_parser(name).add_argument("--json", action="store_true")
+    for name in ("cancel", "run"):
+        c = sub.add_parser(name)
+        c.add_argument("id")
+        c.add_argument("--json", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        if args.what == "run":
+            return later.run(args.id)
+        out = (later.add(args.task, args.minutes, args.at) if args.what == "add"
+               else later.listing() if args.what == "list"
+               else later.cancel(args.id) if args.what == "cancel"
+               else {"restored": later.restore()})
+    except later.LaterError as e:
+        print(json.dumps({"error": str(e)}) if args.json else f"✗ {e}", flush=True)
+        return 1
+    print(json.dumps(out, ensure_ascii=False) if args.json else out, flush=True)
+    return 0
+
+
 def cmd_live(argv: list[str]) -> int:
     from . import live
     p = argparse.ArgumentParser(prog="mobarchy-agent live")
@@ -234,7 +266,7 @@ def main() -> None:
     argv = sys.argv[1:]
     commands = {"agents": cmd_agents, "model": cmd_model, "use": cmd_use, "setup": cmd_setup, "logout": cmd_logout,
                 "conversations": cmd_conversations, "conversation": cmd_conversation,
-                "transcribe": cmd_transcribe, "talk": cmd_talk, "live": cmd_live}
+                "transcribe": cmd_transcribe, "talk": cmd_talk, "live": cmd_live, "later": cmd_later}
     if argv and argv[0] in commands:
         sys.exit(commands[argv[0]](argv[1:]))
     sys.exit(cmd_task(argv))

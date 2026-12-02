@@ -11,6 +11,7 @@ import argparse
 import configparser
 import functools
 import inspect
+import json
 import os
 import shlex
 import subprocess
@@ -1002,6 +1003,43 @@ def timer_cancel(timer_id: str) -> dict:
         return alarms.cancel_timer(timer_id)
     except alarms.AlarmError as e:
         raise ToolError(str(e)) from e
+
+
+# --- tasks the agent sets for itself, later ---------------------------------------------------
+
+def _later(*args: str):
+    r = subprocess.run([os.environ.get("MOBARCHY_AGENT_BIN", "mobarchy-agent"), "later", *args, "--json"],
+                       capture_output=True, text=True, timeout=30)
+    try:
+        out = json.loads(r.stdout or "{}")
+    except ValueError:
+        raise ToolError(r.stderr.strip() or "mobarchy-agent later failed")
+    if isinstance(out, dict) and out.get("error"):
+        raise ToolError(out["error"])
+    return out
+
+
+@tool(Risk.ACT, "Do something later")
+def later_add(task: str, minutes: float = 0, at: str = "") -> dict:
+    """Set a task for yourself, to be done later: "check in 10 minutes whether the build is done",
+    "remind the owner at 18:00 to call Mum". When it is due you are asked to do it (in this
+    conversation, with your tools), and the owner gets your answer as a notification. Use it
+    instead of asking the owner to ask you again later. minutes: from now; or at: a local time
+    (2026-12-24T18:00). Write the task so it stands on its own: what to check or do, and what
+    to tell the owner."""
+    return _later("add", *([str(minutes)] if minutes else []), task, *(["--at", at] if at else []))
+
+
+@tool(Risk.READ, "Things to do later")
+def later_list() -> list:
+    """The tasks set for later (id, task, when due)."""
+    return _later("list")
+
+
+@tool(Risk.ACT, "Cancel something to do later")
+def later_cancel(task_id: str) -> dict:
+    """Cancel a task set for later (by id, from later_list)."""
+    return _later("cancel", task_id)
 
 
 # --- contacts, calls and SMS (ADR 0031) -------------------------------------------------------

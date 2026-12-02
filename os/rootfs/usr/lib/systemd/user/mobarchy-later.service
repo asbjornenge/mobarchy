@@ -1,0 +1,7 @@
+[Unit]
+Description=The tasks the agent set for itself, later: their timers again (a restart loses them)
+After=mobarchy-shell.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/mobarchy-agent later restore
