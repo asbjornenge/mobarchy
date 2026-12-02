@@ -63,6 +63,11 @@ async function end() {
 
 new QWebChannel(qt.webChannelTransport, (channel) => {
     talk = channel.objects.talk
+    if (!talk) {
+        console.error("frigg-live: no talk object on the web channel")
+        return
+    }
+    console.info("frigg-live: on the web channel")
     talk.phoneAnswered.connect((id, answer) => {
         const resolve = pending[id]
         delete pending[id]

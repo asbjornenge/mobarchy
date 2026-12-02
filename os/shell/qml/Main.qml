@@ -1,5 +1,6 @@
 import QtCore
 import QtQuick
+import QtWebChannel
 import QtMultimedia
 import Mobarchy.Shell
 
@@ -13,8 +14,11 @@ QtObject {
     // owner has it on: always, or while charging. On a locked phone Frigg answers the owner's
     // voice as the owner, and anyone else with the harmless tools only (Voice Match).
     readonly property Talk talk: Talk {
+        // (what Frigg's live page calls it by, over FriggLive's web channel)
+        WebChannel.id: "talk"
         wake: shell.friggSettings.wake === "always"
               || shell.friggSettings.wake === "charging" && shell.system.charging
+        locked: shell.lockScreen.shown
     }
     readonly property FriggSettings friggSettings: FriggSettings {}
     readonly property FriggLive friggLive: FriggLive { talk: shell.talk }

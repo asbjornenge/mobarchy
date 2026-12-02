@@ -125,6 +125,19 @@ void Talk::startLive()
         send("stop");
     }
     m_liveOn = true;
+    if (!m_liveStart) {
+        m_liveStart = new QTimer(this);
+        m_liveStart->setSingleShot(true);
+        m_liveStart->setInterval(20000);
+        connect(m_liveStart, &QTimer::timeout, this, [this] {
+            if (m_liveOn && m_state == QLatin1String("starting")) {
+                m_error = tr("Frigg could not connect");
+                emit textChanged();
+                endLive();
+            }
+        });
+    }
+    m_liveStart->start();
     m_state = QStringLiteral("starting");
     emit stateChanged();
     emit liveChanged();
@@ -136,6 +149,8 @@ void Talk::endLive()
     if (!m_liveOn)
         return;
     m_liveOn = false;
+    if (m_liveStart)
+        m_liveStart->stop();
     m_doing.clear();
     m_state = QStringLiteral("idle");
     emit stateChanged();
@@ -150,6 +165,8 @@ void Talk::liveState(const QString &state)
 {
     if (!m_liveOn || state == m_state)
         return;
+    if (state != QLatin1String("starting") && m_liveStart)
+        m_liveStart->stop();
     if (state == QLatin1String("listening") && m_usingScreen) {
         m_usingScreen = false;
         emit textChanged();
@@ -332,6 +349,14 @@ void Talk::readEvents()
         const QString kind = e.value(QStringLiteral("event")).toString();
         if (kind == QLatin1String("state")) {
             const QString state = e.value(QStringLiteral("state")).toString();
+            // "Hei Frigg" heard, the phone unlocked: the conversation is the live agent's (the
+            // phrase's listener stops, and waits again after it). What was said after the
+            // phrase is not carried over: she listens anew.
+            if (m_procWake && m_state == QLatin1String("waiting") && state != QLatin1String("waiting")
+                && state != QLatin1String("idle") && !m_locked && liveReady()) {
+                startLive();
+                continue;
+            }
             // (what Frigg was doing, a tool or a download, is done when its state moves on;
             // "starting" comes with a download)
             // (the answer is done: the overlay is back, to listen or to be closed)

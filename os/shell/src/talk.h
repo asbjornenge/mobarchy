@@ -11,6 +11,7 @@
 
 #include <QObject>
 #include <QProcess>
+#include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
 class Talk : public QObject
@@ -45,6 +46,9 @@ class Talk : public QObject
     // An ElevenLabs agent is set up; a live conversation is on (FriggLive runs it).
     Q_PROPERTY(bool liveReady READ liveReady NOTIFY liveChanged)
     Q_PROPERTY(bool liveOn READ liveOn NOTIFY liveChanged)
+    // The phone is locked: "Hei Frigg" stays with her own engine there (Voice Match decides
+    // what a voice may do; the live agent's phone tool reaches everything).
+    Q_PROPERTY(bool locked MEMBER m_locked NOTIFY liveChanged)
 
 public:
     explicit Talk(QObject *parent = nullptr);
@@ -127,5 +131,7 @@ private:
     int m_enrollIndex = 0, m_enrollCount = 0;
     int m_failures = 0;     // quick exits in a row, waiting for the phrase
     bool m_liveOn = false;
+    bool m_locked = false;
+    QTimer *m_liveStart = nullptr;   // a live start that never got going ends, said so
     void endLive();
 };

@@ -18,7 +18,9 @@ BoardCard {
     // Tapped: she wakes up (her orb here swirls, "starting"), and the conversation opens
     // over everything when she has (TalkOverlay follows her); already awake, it opens at once.
     signal asked()
-    onTapped: talk.talking ? asked() : talk.start()
+    // (live with ElevenLabs' agent where it is set up: Talk.startLive; the card is on the
+    // unlocked home screen)
+    onTapped: talk.talking ? asked() : talk.startLive()
 
     Item {
         id: stage
