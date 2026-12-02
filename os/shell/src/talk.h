@@ -46,6 +46,9 @@ class Talk : public QObject
     // An ElevenLabs agent is set up; a live conversation is on (FriggLive runs it).
     Q_PROPERTY(bool liveReady READ liveReady NOTIFY liveChanged)
     Q_PROPERTY(bool liveOn READ liveOn NOTIFY liveChanged)
+    // What a live conversation opens with (a reminder's answer, Say): the page tells the
+    // agent to say it first.
+    Q_PROPERTY(QString liveFirstMessage READ liveFirstMessage NOTIFY liveChanged)
     // The phone is locked: "Hei Frigg" stays with her own engine there (Voice Match decides
     // what a voice may do; the live agent's phone tool reaches everything).
     Q_PROPERTY(bool locked MEMBER m_locked NOTIFY liveChanged)
@@ -74,11 +77,16 @@ public:
     int enrollCount() const { return m_enrollCount; }
     bool liveReady() const;
     bool liveOn() const { return m_liveOn; }
+    QString liveFirstMessage() const { return m_liveFirst; }
+    bool locked() const { return m_locked; }
 
     // start a conversation
     Q_INVOKABLE void start();
     // start one live, if an agent is set up (else as start())
     Q_INVOKABLE void startLive();
+    // (D-Bus, org.mobarchy.Frigg Say: a reminder's answer, ADR 0026) Frigg wakes and says it,
+    // and the conversation goes on; false if she can't (no live agent, a call)
+    Q_SCRIPTABLE Q_INVOKABLE bool Say(const QString &text);
     // From the live page: what it is at, what was heard and said, and that it ended.
     Q_INVOKABLE void liveState(const QString &state);
     Q_INVOKABLE void liveHeard(const QString &text);
@@ -132,6 +140,13 @@ private:
     int m_failures = 0;     // quick exits in a row, waiting for the phrase
     bool m_liveOn = false;
     bool m_locked = false;
+    QString m_liveFirst;
+    // The phone's agent, kept warm for the live conversation (`mobarchy-agent live serve`):
+    // the "phone" tool's requests go to it.
+    QProcess m_serve;
+    QByteArray m_servePending;      // requests written before it is ready
+    bool m_serveReady = false;
+    void readServe();
     QTimer *m_liveStart = nullptr;   // a live start that never got going ends, said so
     void endLive();
 };

@@ -250,9 +250,11 @@ def cmd_later(argv: list[str]) -> int:
 def cmd_live(argv: list[str]) -> int:
     from . import live
     p = argparse.ArgumentParser(prog="mobarchy-agent live")
-    p.add_argument("what", choices=["setup", "token"])
+    p.add_argument("what", choices=["setup", "token", "serve"])
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
+    if args.what == "serve":
+        return asyncio.run(live.serve())
     try:
         out = {"token": live.token()} if args.what == "token" else live.setup()
     except live.LiveError as e:

@@ -36,9 +36,12 @@ async function begin() {
     if (!wanted)
         return
     try {
+        // (a reminder's answer: she says it first; on a locked phone she has no phone tool)
+        const first = talk.liveFirstMessage
         conversation = await ElevenLabsClient.Conversation.startSession({
             conversationToken: token[0], connectionType: "webrtc",
-            clientTools: { phone: async ({ request }) => ask(request) },
+            clientTools: talk.locked ? {} : { phone: async ({ request }) => ask(request) },
+            ...(first ? { overrides: { agent: { firstMessage: first } } } : {}),
             onConnect: () => talk.liveState("listening"),
             onDisconnect: () => { conversation = null; talk.liveEnded() },
             onModeChange: (m) => talk.liveState(m.mode === "speaking" ? "speaking" : "listening"),

@@ -159,5 +159,15 @@ def run(task_id: str) -> int:
 
     asyncio.run(agents.run(PREAMBLE + entry["task"], Config.load(), on_event))
     answer = ("".join(texts).strip() or done[0].strip() or "Done.")
+    # Frigg wakes and says it (the shell's org.mobarchy.Frigg Say), and it is a notification
+    # too, for when it is not heard
+    say(answer)
     notify(entry["task"][:80], answer)
     return 0
+
+
+def say(text: str) -> bool:
+    r = subprocess.run(["busctl", "--user", "call", "org.mobarchy.Shell", "/org/mobarchy/Frigg",
+                        "org.mobarchy.Frigg", "Say", "s", text[:600]],
+                       capture_output=True, text=True, timeout=15)
+    return r.returncode == 0 and r.stdout.strip().endswith("true")

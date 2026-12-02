@@ -6,12 +6,15 @@ the web goes to the phone's own agent through one client tool, "phone".
     mobarchy-agent live setup [--json]   make (or bring up to date) the agent in the owner's
                                          ElevenLabs account, from what is here
     mobarchy-agent live token [--json]   a conversation's token (the key stays on the phone)
+    mobarchy-agent live serve            the phone's agent kept warm for a conversation: the
+                                         "phone" tool's requests on stdin (JSON lines)
 
 The agent's id is kept in ~/.config/mobarchy/frigg-elevenlabs.json (the owner's, not the
 repository's). The key is ELEVENLABS_API_KEY (agent.env).
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -26,13 +29,19 @@ STATE = Path.home() / ".config/mobarchy/frigg-elevenlabs.json"
 NAME = "Frigg (Mobarchy)"
 TOOL = "phone"
 LLM = "claude-sonnet-5-5"
+TURN_TIMEOUT_S = 300
+QUIET_END_S = 120
 TTS_MODEL = "eleven_flash_v2_5"
 
 PROMPT = (
     "Du er Frigg, stemmen til eierens telefon. Du snakker med eieren i sanntid: svar kort og "
     "muntlig, som en person i en samtale, uten lister eller markdown. Snakk norsk (bokmål) med "
     "mindre eieren snakker et annet språk. For alt som trenger telefonen, eierens data eller nettet, "
-    "bruk verktøyet phone, og si først en kort setning om hva du gjør. Ikke dikt opp ting du ikke vet."
+    "bruk verktøyet phone, og si først en kort setning om hva du gjør. Mens telefonen jobber, kan du "
+    "fortsette å prate med eieren; svaret kommer inn i samtalen når det er klart, og da forteller du det "
+    "kort. Når eieren er stille eller venter på noe, er du også stille: ikke spør om eieren er der, og ikke "
+    "si at du er her. Når eieren sier at hen er ferdig (ha det, takk, det var alt), avslutter du samtalen. "
+    "Ikke dikt opp ting du ikke vet."
 )
 
 TOOL_DESCRIPTION = (
@@ -85,6 +94,9 @@ def state() -> dict:
 def tool_config() -> dict:
     return {"type": "client", "name": TOOL, "description": TOOL_DESCRIPTION,
             "expects_response": True, "response_timeout_secs": 120,
+            # She says at once what she is about to do, and the conversation goes on while the
+            # phone works (seconds): its answer comes into the conversation when it is there.
+            "pre_tool_speech": "force", "execution_mode": "async",
             "parameters": {"type": "object", "required": ["request"],
                            "properties": {"request": {"type": "string",
                                                       "description": "What the owner wants, complete and on its own"}}}}
@@ -94,10 +106,24 @@ def agent_config(tool_id: str) -> dict:
     Config.load()
     return {"name": NAME, "conversation_config": {
         "agent": {"first_message": "", "language": os.environ.get("MOBARCHY_TALK_LANGUAGE", "no") or "no",
-                  "prompt": {"prompt": PROMPT, "llm": LLM, "temperature": 0.4, "tool_ids": [tool_id]}},
+                  "prompt": {"prompt": PROMPT, "llm": LLM, "temperature": 0.4, "tool_ids": [tool_id],
+                             # she may keep quiet (a turn without words), and end the
+                             # conversation herself when the owner is done
+                             "built_in_tools": {
+                                 "end_call": {"name": "end_call", "params": {"system_tool_type": "end_call"},
+                                              "description": "End the conversation when the owner says they "
+                                                             "are done (bye, thanks, that's all)."},
+                                 "skip_turn": {"name": "skip_turn", "params": {"system_tool_type": "skip_turn"},
+                                               "description": "Say nothing this turn: the owner is busy, "
+                                                              "thinking, or waiting for something."}}}},
         "tts": {"voice_id": os.environ.get("MOBARCHY_TALK_VOICE", ""), "model_id": TTS_MODEL,
                 "agent_output_audio_format": "pcm_16000"},
-        "turn": {"turn_eagerness": "normal", "turn_model": "turn_v3"}}}
+        # (no "are you there?" when the owner is quiet: she waits; after two quiet minutes the
+        # conversation ends by itself)
+        "turn": {"turn_eagerness": "normal", "turn_model": "turn_v3", "turn_timeout": TURN_TIMEOUT_S,
+                 "silence_end_call_timeout": QUIET_END_S}},
+        # (a reminder's answer is what she opens with: Talk.Say, the page's override)
+        "platform_settings": {"overrides": {"conversation_config_override": {"agent": {"first_message": True}}}}}
 
 
 def setup() -> dict:
@@ -126,3 +152,108 @@ def token() -> str:
     if not got:
         raise LiveError("ElevenLabs gave no token")
     return got
+
+
+# --- the phone's agent, kept warm for a live conversation --------------------------------
+
+WARMUP = ("(Frigg's live voice conversation starts now: the owner's requests to you come from it, "
+          "spoken, through her, and your answers are read aloud: keep them short. The owner watches the "
+          "screen while you work: where you can, do things in the apps on the screen (launch the app, tap, "
+          "type into its fields) so the owner sees it happen, rather than with shell commands or web APIs "
+          "in the background. Nothing to do yet: answer only \"ok\".)")
+
+
+def _out(**event) -> None:
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+async def serve() -> int:
+    """`mobarchy-agent live serve`: the phone's agent (Claude Code, stream-json) kept running
+    for as long as a live conversation is, so the "phone" tool's answers come without a cold
+    start each time (~10 s of it, measured on comet). Requests come on stdin as JSON lines,
+    {"id", "request"}; out come {"id", "kind": "tool", "text", "screen"} as it works and
+    {"id", "kind": "answer", "text"} at the end. Each is a turn of the chat's conversation, as
+    the chat's own are (and Frigg's were)."""
+    import sys
+
+    from . import agents
+    from .runtime import SCREEN_TOOLS, SYSTEM_PROMPT
+    from .talk import ClaudeSession
+
+    config = Config.load()
+    exe = agents.claude_bin()
+    if not exe:
+        _out(kind="error", text="the phone's agent needs Claude Code")
+        return 1
+    config = agents.replace(config, mcp_url=agents.task_url(config.mcp_url))
+    cmd = await agents.claude_command(exe, config, SYSTEM_PROMPT)
+    model = os.environ.get("MOBARCHY_TALK_MODEL", agents.State.load().model("frigg"))
+    if model:
+        cmd += ["--model", model]
+    session = ClaudeSession(cmd)
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+
+    async def join_chat():
+        conv = agents.current_conversation(False)
+        chat = conv.sessions.get("claude")
+        if not session.running or session.session_id != chat:
+            await session.close()
+            await session.start(resume=chat)
+        return conv
+
+    # Warm before the first request: Claude Code starts its tools and loads the session only
+    # with a first message (the first answer took ~7 s more, even after waiting), so it gets
+    # a short one of its own. It is in Claude's session, not in the chat's conversation.
+    await join_chat()
+    try:
+        async for _kind, _value in session.ask(WARMUP):
+            pass
+    except RuntimeError:
+        await session.close()
+        await session.start()
+    _out(kind="ready")
+    try:
+        while line := await reader.readline():
+            try:
+                req = json.loads(line)
+                rid, text = str(req["id"]), str(req["request"])
+            except (ValueError, KeyError):
+                continue
+            conv = await join_chat()
+            conv.add("user", text, "claude")
+            conv.save()
+            prompt = conv.bridged_prompt("claude", text)
+            answer: list[str] = []
+            try:
+                for attempt in (1, 2):
+                    got = False
+                    try:
+                        async for kind, value in session.ask(prompt):
+                            got = True
+                            if kind == "text":
+                                answer.append(value)
+                            elif kind == "tool":
+                                _out(id=rid, kind="tool", text=value, screen=value in SCREEN_TOOLS)
+                            elif kind == "error":
+                                answer.append(value)
+                        break
+                    except RuntimeError:
+                        # (the chat's session could not be resumed: a new one, once)
+                        if got or attempt == 2:
+                            raise
+                        await session.close()
+                        await session.start()
+            except Exception as e:  # noqa: BLE001 (the conversation goes on)
+                answer.append(f"The phone's agent failed: {e}")
+            said = "".join(answer).strip() or "Done."
+            conv.add("assistant", said, "claude")
+            if session.session_id:
+                conv.sessions["claude"] = session.session_id
+            conv.seen["claude"] = len(conv.turns)
+            conv.save()
+            _out(id=rid, kind="answer", text=said)
+    finally:
+        await session.close()
+    return 0

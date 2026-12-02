@@ -2,6 +2,7 @@
 
 #include "agent.h"
 
+#include <QDBusConnection>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -15,6 +16,12 @@ Talk::Talk(QObject *parent)
     // its messages (e.g. each turn's timing) to the shell's log, the journal
     m_proc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     connect(&m_proc, &QProcess::readyReadStandardOutput, this, &Talk::readEvents);
+    m_serve.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+    connect(&m_serve, &QProcess::readyReadStandardOutput, this, &Talk::readServe);
+    // (Say, for a reminder: org.mobarchy.Frigg on the shell's name)
+    QDBusConnection::sessionBus().registerObject(QStringLiteral("/org/mobarchy/Frigg"),
+                                                 QStringLiteral("org.mobarchy.Frigg"), this,
+                                                 QDBusConnection::ExportScriptableInvokables);
     connect(&m_proc, &QProcess::stateChanged, this, [this] {
         if (!active() && m_state != QLatin1String("idle")) {
             m_state = QStringLiteral("idle");
@@ -125,6 +132,12 @@ void Talk::startLive()
         send("stop");
     }
     m_liveOn = true;
+    // the phone's agent warmed now, while the conversation connects
+    if (m_serve.state() == QProcess::NotRunning) {
+        m_serveReady = false;
+        m_servePending.clear();
+        m_serve.start(Agent::program(), {QStringLiteral("live"), QStringLiteral("serve")});
+    }
     if (!m_liveStart) {
         m_liveStart = new QTimer(this);
         m_liveStart->setSingleShot(true);
@@ -149,8 +162,18 @@ void Talk::endLive()
     if (!m_liveOn)
         return;
     m_liveOn = false;
+    m_liveFirst.clear();
     if (m_liveStart)
         m_liveStart->stop();
+    // the warm agent goes with the conversation (its stdin closed: it ends its session)
+    if (m_serve.state() != QProcess::NotRunning) {
+        m_serve.closeWriteChannel();
+        QProcess *serve = &m_serve;
+        QTimer::singleShot(8000, this, [serve] {
+            if (serve->state() != QProcess::NotRunning)
+                serve->kill();
+        });
+    }
     m_doing.clear();
     m_state = QStringLiteral("idle");
     emit stateChanged();
@@ -212,45 +235,66 @@ void Talk::fetchLiveToken()
     proc->start(Agent::program(), {QStringLiteral("live"), QStringLiteral("token"), QStringLiteral("--json")});
 }
 
-// The agent's events as it works ({"kind", "text"}): its tools are what Frigg "is doing", its
-// text the answer.
+// The "phone" tool: to the warm agent (live serve), one JSON line; its events come back by id.
 void Talk::askPhone(const QString &id, const QString &request)
 {
-    auto *proc = new QProcess(this);
-    auto *answer = new QString;
     m_doing = tr("asking the phone");
     emit textChanged();
-    connect(proc, &QProcess::readyReadStandardOutput, this, [this, proc, answer] {
-        while (proc->canReadLine()) {
-            const QJsonObject e = QJsonDocument::fromJson(proc->readLine().trimmed()).object();
-            const QString kind = e.value(QStringLiteral("kind")).toString();
-            const QString text = e.value(QStringLiteral("text")).toString();
-            if (kind == QLatin1String("text")) {
-                answer->append(text);
-            } else if (kind == QLatin1String("tool") && m_liveOn) {
-                m_doing = text;
-                // (a tool that sees or drives the screen: the overlay out of the way, as with
-                // her own engine, until the phone has answered)
-                if (e.value(QStringLiteral("screen")).toBool())
-                    m_usingScreen = true;
+    const QByteArray line = QJsonDocument(QJsonObject{{QStringLiteral("id"), id},
+                                                      {QStringLiteral("request"), request}})
+                                .toJson(QJsonDocument::Compact) + '\n';
+    if (m_serve.state() == QProcess::NotRunning) {
+        m_serveReady = false;
+        m_servePending.clear();
+        m_serve.start(Agent::program(), {QStringLiteral("live"), QStringLiteral("serve")});
+    }
+    if (m_serveReady)
+        m_serve.write(line);
+    else
+        m_servePending += line;
+}
+
+void Talk::readServe()
+{
+    while (m_serve.canReadLine()) {
+        const QJsonObject e = QJsonDocument::fromJson(m_serve.readLine().trimmed()).object();
+        const QString kind = e.value(QStringLiteral("kind")).toString();
+        const QString text = e.value(QStringLiteral("text")).toString();
+        if (kind == QLatin1String("ready")) {
+            m_serveReady = true;
+            m_serve.write(m_servePending);
+            m_servePending.clear();
+        } else if (kind == QLatin1String("tool") && m_liveOn) {
+            m_doing = text;
+            // (a tool that sees or drives the screen: the overlay out of the way, as with
+            // her own engine, until the phone has answered)
+            if (e.value(QStringLiteral("screen")).toBool())
+                m_usingScreen = true;
+            emit textChanged();
+        } else if (kind == QLatin1String("answer")) {
+            if (m_liveOn) {
+                m_doing.clear();
+                m_usingScreen = false;
                 emit textChanged();
-            } else if ((kind == QLatin1String("done") || kind == QLatin1String("error")) && answer->trimmed().isEmpty()) {
-                *answer = text;
             }
-        }
-    });
-    connect(proc, &QProcess::finished, this, [this, proc, answer, id] {
-        proc->deleteLater();
-        const QString text = answer->trimmed();
-        delete answer;
-        if (m_liveOn) {
-            m_doing.clear();
-            m_usingScreen = false;
+            emit phoneAnswered(e.value(QStringLiteral("id")).toString(),
+                               text.isEmpty() ? tr("The phone could not answer that.") : text);
+        } else if (kind == QLatin1String("error")) {
+            m_error = text;
             emit textChanged();
         }
-        emit phoneAnswered(id, text.isEmpty() ? tr("The phone could not answer that.") : text);
-    });
-    proc->start(Agent::program(), {QStringLiteral("--json"), request});
+    }
+}
+
+bool Talk::Say(const QString &text)
+{
+    if (!liveReady() || text.trimmed().isEmpty())
+        return false;
+    if (m_liveOn)
+        endLive();
+    m_liveFirst = text.trimmed();
+    startLive();
+    return m_liveOn;
 }
 
 void Talk::launch(bool enroll)
