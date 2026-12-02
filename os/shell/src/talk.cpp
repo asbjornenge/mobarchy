@@ -223,6 +223,12 @@ void Talk::liveEnded()
     endLive();
 }
 
+void Talk::liveFinished()
+{
+    endLive();
+    emit finished();
+}
+
 void Talk::fetchLiveToken()
 {
     auto *proc = new QProcess(this);

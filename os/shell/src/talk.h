@@ -93,6 +93,8 @@ public:
     Q_INVOKABLE void liveSaid(const QString &text);
     Q_INVOKABLE void liveError(const QString &text);
     Q_INVOKABLE void liveEnded();
+    // the agent ended it ("thanks, that's all", or two quiet minutes): the screen closes too
+    Q_INVOKABLE void liveFinished();
     // A conversation's token, for the page (the key stays with the agent): liveToken comes.
     Q_INVOKABLE void fetchLiveToken();
     // The agent's "phone" tool: the request to the phone's agent (the chat's conversation);
@@ -115,6 +117,7 @@ signals:
     void stateChanged();
     void textChanged();
     void liveChanged();
+    void finished();
     void liveToken(const QString &token, const QString &error);
     void phoneAnswered(const QString &id, const QString &answer);
 

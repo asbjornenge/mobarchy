@@ -52,12 +52,17 @@ LayerWindow {
                                              : LayerShell.Window.KeyboardInteractivityNone
     onActiveChanged: if (active) view.takeKeys()
 
-    // "Hei Frigg" (or Frigg started from elsewhere): open, live
+    // "Hei Frigg" (or Frigg started from elsewhere): open, live; ended by her (the owner said
+    // they were done): closed again
     Connections {
         target: overlay.talk
         function onStateChanged() {
             if (overlay.talk.talking && view.open === 0)
                 view.openWith("live")
+        }
+        function onFinished() {
+            if (view.open > 0 && view.mode === "live")
+                view.collapse()
         }
     }
 

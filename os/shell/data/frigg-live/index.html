@@ -43,7 +43,13 @@ async function begin() {
             clientTools: talk.locked ? {} : { phone: async ({ request }) => ask(request) },
             ...(first ? { overrides: { agent: { firstMessage: first } } } : {}),
             onConnect: () => talk.liveState("listening"),
-            onDisconnect: () => { conversation = null; talk.liveEnded() },
+            // (ended by the agent, told the owner is done or after a quiet while: the screen
+            // closes; else it stays, with what went wrong)
+            onDisconnect: (details) => {
+                conversation = null
+                if (details && details.reason === "agent") talk.liveFinished()
+                else talk.liveEnded()
+            },
             onModeChange: (m) => talk.liveState(m.mode === "speaking" ? "speaking" : "listening"),
             onMessage: (m) => m.source === "user" ? talk.liveHeard(m.message) : talk.liveSaid(m.message),
             onError: (e) => talk.liveError(String(e && e.message || e)),
