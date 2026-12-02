@@ -1,6 +1,12 @@
 // Frigg, a live voice conversation with the agent (ADR 0026): `mobarchy-agent talk`, its
 // JSON events (state, heard, said, tool, error) and its commands (stop, interrupt, sleep,
 // wake). With `wake` on, it runs between conversations too, waiting for "Hei Frigg".
+//
+// Live (2026-12-01): with an ElevenLabs agent set up (`mobarchy-agent live setup`), a
+// conversation started from the screen is that agent's instead, run in Qt WebEngine by
+// FriggLive.qml (ElevenLabs' client, Chromium's echo canceller). This object stays what the
+// screen shows: the page tells it (liveState, liveHeard, liveSaid, liveError, liveEnded), and
+// asks the phone's agent through it (askPhone; phoneAnswered).
 #pragma once
 
 #include <QObject>
@@ -36,12 +42,15 @@ class Talk : public QObject
     Q_PROPERTY(QString enrollText READ enrollText NOTIFY enrollChanged)
     Q_PROPERTY(int enrollIndex READ enrollIndex NOTIFY enrollChanged)
     Q_PROPERTY(int enrollCount READ enrollCount NOTIFY enrollChanged)
+    // An ElevenLabs agent is set up; a live conversation is on (FriggLive runs it).
+    Q_PROPERTY(bool liveReady READ liveReady NOTIFY liveChanged)
+    Q_PROPERTY(bool liveOn READ liveOn NOTIFY liveChanged)
 
 public:
     explicit Talk(QObject *parent = nullptr);
     ~Talk() override;
 
-    bool active() const { return m_proc.state() != QProcess::NotRunning; }
+    bool active() const { return m_proc.state() != QProcess::NotRunning || m_liveOn; }
     bool talking() const
     {
         return active() && m_state != QLatin1String("waiting") && m_state != QLatin1String("idle");
@@ -59,9 +68,24 @@ public:
     QString enrollText() const { return m_enrollText; }
     int enrollIndex() const { return m_enrollIndex; }
     int enrollCount() const { return m_enrollCount; }
+    bool liveReady() const;
+    bool liveOn() const { return m_liveOn; }
 
     // start a conversation
     Q_INVOKABLE void start();
+    // start one live, if an agent is set up (else as start())
+    Q_INVOKABLE void startLive();
+    // From the live page: what it is at, what was heard and said, and that it ended.
+    Q_INVOKABLE void liveState(const QString &state);
+    Q_INVOKABLE void liveHeard(const QString &text);
+    Q_INVOKABLE void liveSaid(const QString &text);
+    Q_INVOKABLE void liveError(const QString &text);
+    Q_INVOKABLE void liveEnded();
+    // A conversation's token, for the page (the key stays with the agent): liveToken comes.
+    Q_INVOKABLE void fetchLiveToken();
+    // The agent's "phone" tool: the request to the phone's agent (the chat's conversation);
+    // phoneAnswered(id, answer) comes.
+    Q_INVOKABLE void askPhone(const QString &id, const QString &request);
     // end it (with the wake phrase on, wait for it again)
     Q_INVOKABLE void stop();
     // Stop listening and speaking but keep the conversation (the process, Claude's session):
@@ -78,6 +102,9 @@ signals:
     void enrollChanged();
     void stateChanged();
     void textChanged();
+    void liveChanged();
+    void liveToken(const QString &token, const QString &error);
+    void phoneAnswered(const QString &id, const QString &answer);
 
 private:
     void readEvents();
@@ -99,4 +126,6 @@ private:
     QString m_enrollText;
     int m_enrollIndex = 0, m_enrollCount = 0;
     int m_failures = 0;     // quick exits in a row, waiting for the phrase
+    bool m_liveOn = false;
+    void endLive();
 };

@@ -140,6 +140,7 @@ qt_add_qml_module(mobarchy-shell
         qml/TalkOverlay.qml
         qml/FriggStage.qml
         qml/FriggView.qml
+        qml/FriggLive.qml
         qml/AppSwitcher.qml
         qml/FriggSettings.qml
         qml/Home.qml
@@ -171,6 +172,8 @@ qt_add_qml_module(mobarchy-shell
         qml/Rotation.qml
     RESOURCES
         data/emoji.json
+        data/frigg-live/index.html
+        data/frigg-live/elevenlabs-client.js
         data/fonts/Caveat.ttf
         data/sounds/alarm.wav
         data/sounds/ringback.wav

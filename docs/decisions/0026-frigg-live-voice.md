@@ -139,6 +139,37 @@ of other voices' sentences get in, and 1 % of the owner's are refused. CAM++ let
 A check takes ~60 ms on comet. It can be fooled by a recording of the owner, so it opens the
 owner's data, never approvals.
 
+## Live with an ElevenLabs agent (2026-12-01)
+
+The owner used Frigg little: "lots of mistakes, and the dialogue stutters; it has to be more
+live". Each turn went through Claude Code with all its tools (seconds before the first word),
+a turn ended on a fixed 0.7 s of silence, the voice came a sentence at a time, and from the
+loudspeaker she couldn't be interrupted (no echo canceller).
+
+So a conversation started from the screen is now an **ElevenLabs agent**'s (their Agents
+Platform), set up in the owner's account by `mobarchy-agent live setup` from what is in
+`mobarchy_agent/live.py` (its prompt, Claude Sonnet 5.5 as its model, the owner's voice and
+language from agent.env); its id is kept in `~/.config/mobarchy/frigg-elevenlabs.json`:
+
+- **The conversation is theirs**: recognition, their turn-taking model, interruptions, the
+  voice. It runs in the shell, in Qt WebEngine (`FriggLive.qml`, `data/frigg-live`: their
+  JavaScript client, 1.38.0, vendored), over WebRTC: **Chromium's echo canceller** is in that
+  path, and the owner can talk over her from the loudspeaker. (PipeWire's had crackled.)
+- **What needs the phone** (its data, the web, acting on it) is one client tool, `phone`: the
+  request goes to the phone's agent (`mobarchy-agent --json`, the chat's conversation, as
+  before), and the answer back to the conversation, which says it.
+- The page asks the shell for a conversation's token (`mobarchy-agent live token`): the key
+  stays in agent.env, out of the page.
+- `Talk` stays what the screen shows (state, heard, said, doing); the page tells it.
+- The wake phrase and the lock screen keep her own engine for now (Voice Match decides there
+  who may do what); "Hei Frigg" waits again after a live conversation.
+- Chromium's sound needed bigger buffers on comet's speaker, as Android's and Spotify's
+  (`pipewire-pulse.conf.d/50-mobarchy-chromium.conf`): it crackled.
+
+Tried on comet with a trial page in Bifrost first: "it works quite well: she hears better,
+it's more natural, I can interrupt her better", and she used the calendar through `phone`.
+The cost is ElevenLabs' agent minutes (the plan's; not known here).
+
 ## Consequences
 
 - Frigg is the agent with a voice, not a separate assistant: the same tools, permissions

@@ -17,6 +17,7 @@ QtObject {
               || shell.friggSettings.wake === "charging" && shell.system.charging
     }
     readonly property FriggSettings friggSettings: FriggSettings {}
+    readonly property FriggLive friggLive: FriggLive { talk: shell.talk }
     // What was said to Frigg is in the chat's conversation: the chat shows it after each
     // answer.
     readonly property Connections friggToChat: Connections {

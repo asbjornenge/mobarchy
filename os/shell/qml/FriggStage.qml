@@ -182,7 +182,7 @@ Item {
         }
         TapHandler {
             onTapped: stage.small ? stage.liveAsked()
-                      : stage.talk.talking ? stage.talk.interrupt() : stage.talk.start()
+                      : stage.talk.talking ? stage.talk.interrupt() : stage.locked ? stage.talk.start() : stage.talk.startLive()
         }
         // a finger turns her, and a flick spins her on
         DragHandler {

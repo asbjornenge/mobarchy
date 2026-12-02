@@ -45,7 +45,7 @@ Item {
         mode = chosen && !(locked && how === "text") ? how : (locked ? "live" : "text")
         open = 1
         if (mode === "live" && !talk.talking)
-            talk.start()
+            view.talkNow()
     }
     // (in text she sleeps: the microphone open, nothing heard or said, the conversation
     // kept; back to live she is there at once)
@@ -59,7 +59,15 @@ Item {
         picking = false
         mode = "live"
         if (!talk.talking)
+            view.talkNow()
+    }
+    // Live with ElevenLabs' agent where it is set up (FriggLive); on the lock screen her own
+    // engine, which knows the owner's voice (Voice Match).
+    function talkNow() {
+        if (locked)
             talk.start()
+        else
+            talk.startLive()
     }
     function collapse() {
         closing = true

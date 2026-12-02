@@ -1,0 +1,77 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<!-- Frigg live (ADR 0026): an ElevenLabs agent's conversation, run here for the shell
+     (FriggLive.qml). Nothing is shown: the shell's Frigg screen shows what this tells the
+     Talk object over the web channel. -->
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+<script src="elevenlabs-client.js"></script>
+</head><body>
+<script>
+let talk = null, conversation = null, wanted = false
+const pending = {}      // the phone tool's calls waiting for their answer, by id
+let nextId = 0
+
+function ask(request) {
+    return new Promise((resolve) => {
+        const id = String(++nextId)
+        pending[id] = resolve
+        talk.askPhone(id, request)
+    })
+}
+
+async function begin() {
+    if (conversation || !wanted)
+        return
+    talk.liveState("starting")
+    const token = await new Promise((resolve) => {
+        const got = (t, error) => { talk.liveToken.disconnect(got); resolve([t, error]) }
+        talk.liveToken.connect(got)
+        talk.fetchLiveToken()
+    })
+    if (!token[0]) {
+        talk.liveError(token[1] || "No token")
+        talk.liveEnded()
+        return
+    }
+    if (!wanted)
+        return
+    try {
+        conversation = await ElevenLabsClient.Conversation.startSession({
+            conversationToken: token[0], connectionType: "webrtc",
+            clientTools: { phone: async ({ request }) => ask(request) },
+            onConnect: () => talk.liveState("listening"),
+            onDisconnect: () => { conversation = null; talk.liveEnded() },
+            onModeChange: (m) => talk.liveState(m.mode === "speaking" ? "speaking" : "listening"),
+            onMessage: (m) => m.source === "user" ? talk.liveHeard(m.message) : talk.liveSaid(m.message),
+            onError: (e) => talk.liveError(String(e && e.message || e)),
+        })
+        if (!wanted)
+            end()
+    } catch (e) {
+        conversation = null
+        talk.liveError(String(e && e.message || e))
+        talk.liveEnded()
+    }
+}
+
+async function end() {
+    const c = conversation
+    conversation = null
+    if (c)
+        await c.endSession()
+}
+
+new QWebChannel(qt.webChannelTransport, (channel) => {
+    talk = channel.objects.talk
+    talk.phoneAnswered.connect((id, answer) => {
+        const resolve = pending[id]
+        delete pending[id]
+        if (resolve) resolve(answer)
+    })
+    wanted = true
+    begin()
+})
+// the shell ends it by unloading the page
+window.addEventListener("pagehide", () => { wanted = false; end() })
+</script>
+</body></html>
