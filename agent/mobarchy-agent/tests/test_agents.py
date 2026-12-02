@@ -225,3 +225,12 @@ def test_claude_token_leaves_the_owners_own(tmp_path, monkeypatch):
     agents.CLAUDE_TOKEN.write_text("kept\n")
     agents.use_claude_token()
     assert os.environ[agents.CLAUDE_TOKEN_ENV] == "the-owners"
+
+
+def test_a_screen_tool_is_marked_as_one():
+    from mobarchy_agent import agents
+    line = {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "name": "mcp__mobarchy__screenshot", "input": {}},
+        {"type": "tool_use", "name": "mcp__mobarchy__list_events", "input": {}}]}}
+    events, _ = agents.parse_claude_stream(json.dumps(line))
+    assert [e.screen for e in events if e.kind == "tool"] == [True, False]

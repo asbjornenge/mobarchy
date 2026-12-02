@@ -82,11 +82,7 @@ change the phone: for that, the owner unlocks the phone or asks you themselves. 
 spoken conversation: short plain sentences in the speaker's language, no markdown."""
 
 
-# mobarchy-mcp's tools that see or drive the screen: while Frigg uses them, the shell gets
-# her overlay out of the way (it would be in the screenshots, and take the taps).
-SCREEN_TOOLS = {"screenshot", "list_windows", "tap", "swipe", "type_text", "press_key", "launch_app",
-                "focus_window", "close_window", "clipboard_get", "clipboard_set", "take_photo",
-                "browser_open", "browser_tabs"}
+from .runtime import SCREEN_TOOLS  # noqa: E402 (the tools that use the screen)
 
 
 def phrase_text(pcm: bytes) -> str:

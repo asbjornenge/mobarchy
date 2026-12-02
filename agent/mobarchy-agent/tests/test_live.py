@@ -25,3 +25,20 @@ def test_token_without_an_agent_says_so(tmp_path, monkeypatch):
         assert "setup" in str(e)
     else:
         raise AssertionError("no error")
+
+
+def test_a_network_that_is_not_there_is_tried_again(monkeypatch):
+    import urllib.error
+    calls = []
+
+    def fail(*a, **k):
+        calls.append(1)
+        raise urllib.error.URLError("Temporary failure in name resolution")
+    monkeypatch.setattr(live, "_key", lambda: "k")
+    monkeypatch.setattr(live.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(live.time, "sleep", lambda s: None)
+    try:
+        live._api("GET", "/x")
+    except live.LiveError as e:
+        assert "network" in str(e)
+    assert len(calls) == 3

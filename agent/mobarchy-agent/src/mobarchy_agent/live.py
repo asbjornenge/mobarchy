@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -55,17 +56,23 @@ def _key() -> str:
     return key
 
 
-def _api(method: str, path: str, body: dict | None = None) -> dict:
+def _api(method: str, path: str, body: dict | None = None, tries: int = 3) -> dict:
+    """A call to ElevenLabs. A network that is not there (a name not found, as the phone
+    changes between Wi-Fi and mobile data) is tried again, twice, a second apart."""
     req = urllib.request.Request(API + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
                                  headers={"xi-api-key": _key(), "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        raise LiveError(f"ElevenLabs {method} {path.split('?')[0]}: {e.code} {e.read()[:300].decode(errors='replace')}")
-    except (urllib.error.URLError, TimeoutError) as e:
-        raise LiveError(f"ElevenLabs not reachable: {e}")
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            raise LiveError(f"ElevenLabs {method} {path.split('?')[0]}: {e.code} {e.read()[:300].decode(errors='replace')}")
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == tries - 1:
+                raise LiveError("Frigg can't reach ElevenLabs: is there a network?")
+            time.sleep(1)
+    raise AssertionError("unreachable")
 
 
 def state() -> dict:

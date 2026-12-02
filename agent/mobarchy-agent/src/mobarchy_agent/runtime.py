@@ -59,6 +59,14 @@ BETAS = ["context-management-2025-06-27", "server-side-fallback-2026-07-01"]
 class Event:
     kind: str  # "text" | "tool" | "done" | "error" | "url" (a link for the owner to open) | "code" (the owner may paste a code: send it as a line on stdin)
     text: str
+    screen: bool = False  # a tool that sees or drives the screen (SCREEN_TOOLS)
+
+
+# mobarchy-mcp's tools that see or drive the screen: while one runs, the shell gets Frigg's
+# overlay out of the way (it would be in the screenshots, and take the taps).
+SCREEN_TOOLS = {"screenshot", "list_windows", "tap", "swipe", "type_text", "press_key", "launch_app",
+                "focus_window", "close_window", "clipboard_get", "clipboard_set", "take_photo",
+                "browser_open", "browser_tabs"}
 
 
 EventHandler = Callable[[Event], Awaitable[None] | None]
@@ -127,7 +135,8 @@ async def run_task(
                         final_text = block.text.strip()
                         await _emit(on_event, Event("text", final_text))
                     elif block.type == "tool_use":
-                        await _emit(on_event, Event("tool", _describe_tool_call(block.name, block.input)))
+                        await _emit(on_event, Event("tool", _describe_tool_call(block.name, block.input),
+                                                                screen=block.name.removeprefix("mcp__mobarchy__") in SCREEN_TOOLS))
         except anthropic.AuthenticationError:
             msg = "No valid Anthropic credentials (set ANTHROPIC_API_KEY in ~/.config/mobarchy/agent.env)."
             await _emit(on_event, Event("error", msg))

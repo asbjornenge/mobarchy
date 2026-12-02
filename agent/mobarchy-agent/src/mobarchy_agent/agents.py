@@ -34,7 +34,7 @@ from pathlib import Path
 from . import local
 from .config import Config
 from .conversations import Conversation
-from .runtime import SYSTEM_PROMPT, Event, EventHandler, _describe_tool_call, _emit, run_task
+from .runtime import SCREEN_TOOLS, SYSTEM_PROMPT, Event, EventHandler, _describe_tool_call, _emit, run_task
 
 STATE_FILE = Path.home() / ".config/mobarchy/agent-state.json"
 # Where agents run: their own directory, so no project files are picked up.
@@ -223,7 +223,8 @@ def parse_claude_stream(line: str) -> tuple[list[Event], str | None]:
             elif block.get("type") == "tool_use":
                 name = block.get("name", "")
                 name = name.removeprefix("mcp__mobarchy__")
-                events.append(Event("tool", _describe_tool_call(name, block.get("input") or {})))
+                events.append(Event("tool", _describe_tool_call(name, block.get("input") or {}),
+                                    screen=name in SCREEN_TOOLS))
     elif kind == "result":
         text = (msg.get("result") or "").strip()
         if msg.get("is_error") or msg.get("subtype", "success") != "success":
@@ -593,7 +594,8 @@ def parse_codex_stream(line: str) -> tuple[list[Event], str | None]:
     if kind == "item.completed" and item.get("type") == "agent_message" and item.get("text", "").strip():
         events.append(Event("text", item["text"].strip()))
     elif kind == "item.started" and item.get("type") == "mcp_tool_call":
-        events.append(Event("tool", _describe_tool_call(item.get("tool", ""), item.get("arguments") or {})))
+        events.append(Event("tool", _describe_tool_call(item.get("tool", ""), item.get("arguments") or {}),
+                            screen=item.get("tool", "") in SCREEN_TOOLS))
     elif kind == "item.started" and item.get("type") == "command_execution":
         events.append(Event("tool", f"$ {item.get('command', '')}"))
     elif kind == "turn.completed":

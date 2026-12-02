@@ -229,6 +229,10 @@ void Talk::askPhone(const QString &id, const QString &request)
                 answer->append(text);
             } else if (kind == QLatin1String("tool") && m_liveOn) {
                 m_doing = text;
+                // (a tool that sees or drives the screen: the overlay out of the way, as with
+                // her own engine, until the phone has answered)
+                if (e.value(QStringLiteral("screen")).toBool())
+                    m_usingScreen = true;
                 emit textChanged();
             } else if ((kind == QLatin1String("done") || kind == QLatin1String("error")) && answer->trimmed().isEmpty()) {
                 *answer = text;
@@ -241,6 +245,7 @@ void Talk::askPhone(const QString &id, const QString &request)
         delete answer;
         if (m_liveOn) {
             m_doing.clear();
+            m_usingScreen = false;
             emit textChanged();
         }
         emit phoneAnswered(id, text.isEmpty() ? tr("The phone could not answer that.") : text);
