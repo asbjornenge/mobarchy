@@ -129,7 +129,8 @@ Window {
     // --- thread list ---
     Item {
         anchors.fill: parent
-        visible: win.open === "" && win.compose === ""
+        // (under a conversation being swiped away, too)
+        visible: (win.open === "" && win.compose === "") || conversation.x > 0
 
         Text {
             id: title
@@ -211,8 +212,43 @@ Window {
 
     // --- a conversation (or a new one) ---
     Item {
-        anchors.fill: parent
+        id: conversation
+        width: parent.width
+        height: parent.height
         visible: win.open !== "" || win.compose !== ""
+        // A swipe to the right goes back to the list: the conversation follows the finger and
+        // shows the list under it; let go past a third (or flicked), it goes, else it comes back.
+        property real away: 0       // where a swipe that went left it, on its way out
+        x: back.active ? Math.max(0, back.translation.x) : away
+        Behavior on x { enabled: !back.active && !gone.running; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        DragHandler {
+            id: back
+            target: null
+            xAxis.enabled: true
+            yAxis.enabled: false
+            acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Mouse
+            // (where it was and how fast, kept as it moves: at the release they are reset)
+            property real lastX: 0
+            property real speed: 0
+            onTranslationChanged: if (active) { lastX = translation.x; speed = centroid.velocity.x }
+            onActiveChanged: {
+                if (active)
+                    return
+                if (lastX > conversation.width / 3 || (lastX > 40 && speed > 600)) {
+                    conversation.away = lastX
+                    gone.from = lastX
+                    gone.start()
+                }
+                lastX = 0
+            }
+        }
+        NumberAnimation {
+            id: gone
+            target: conversation; property: "away"; to: conversation.width; duration: 160
+            easing.type: Easing.OutCubic
+            onFinished: { win.open = ""; win.compose = ""; conversation.away = 0 }
+        }
+        Rectangle { anchors.fill: parent; color: Theme.bg; z: -1 }
         readonly property string number: win.open !== "" ? win.open : win.compose.trim()
 
         // header: back + number (or a field for a new number)
@@ -499,6 +535,14 @@ Window {
                           verticalCenter: sendBtn.verticalCenter }
                 color: Theme.fg; font { family: Theme.font; pixelSize: 16 }
                 wrapMode: TextInput.Wrap
+                // Enter sends (a keyboard's, and the on-screen one's), Shift+Enter is a new line
+                Keys.onReturnPressed: (event) => {
+                    if (event.modifiers & Qt.ShiftModifier)
+                        event.accepted = false
+                    else
+                        sendBtn.send()
+                }
+                Keys.onEnterPressed: (event) => sendBtn.send()
                 Text { visible: parent.text === ""; text: qsTr("Message"); color: Theme.muted; font: parent.font }
             }
             Rectangle {
@@ -511,19 +555,18 @@ Window {
                 enabled: (body.text !== "" || win.attached.length > 0) && to !== ""
                 color: enabled ? Theme.accent : Theme.line
                 Text { anchors.centerIn: parent; text: qsTr("Send"); color: Theme.bg; font { family: Theme.font; pixelSize: 13; bold: true } }
-                TapHandler {
-                    onTapped: {
-                        if (!sendBtn.enabled) return
-                        if (win.attached.length > 0)
-                            tel.sendPictures(sendBtn.to, body.text, win.attached)
-                        else
-                            tel.sendMessage(sendBtn.to, body.text)
-                        win.attached = []
-                        if (win.compose !== "") { win.open = sendBtn.to; win.compose = "" }
-                        body.text = ""
-                        win.reload()
-                    }
+                function send() {
+                    if (!sendBtn.enabled) return
+                    if (win.attached.length > 0)
+                        tel.sendPictures(sendBtn.to, body.text, win.attached)
+                    else
+                        tel.sendMessage(sendBtn.to, body.text)
+                    win.attached = []
+                    if (win.compose !== "") { win.open = sendBtn.to; win.compose = "" }
+                    body.text = ""
+                    win.reload()
                 }
+                TapHandler { onTapped: sendBtn.send() }
             }
         }
     }
