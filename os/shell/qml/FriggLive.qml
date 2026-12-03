@@ -3,9 +3,9 @@ import QtWebEngine
 import QtWebChannel
 import Mobarchy.Shell
 
-// Frigg live (ADR 0026): while Talk says a live conversation is on, ElevenLabs' agent runs in
-// a page here (data/frigg-live), out of sight; it tells Talk what goes on, and Talk shows it.
-// A page per conversation: its end unloads it, which ends the session.
+// Frigg live (ADR 0026): ElevenLabs' agent runs in a page here (data/frigg-live), out of sight;
+// it tells Talk what goes on, and Talk shows it. The page is loaded ahead (where the agent is
+// set up), so a conversation starts at once; it starts and ends one as Talk.liveOn says.
 Item {
     id: live
 
@@ -16,7 +16,7 @@ Item {
     visible: false
 
     Loader {
-        active: live.talk.liveOn
+        active: live.talk.liveReady
         sourceComponent: WebEngineView {
             width: 1
             height: 1

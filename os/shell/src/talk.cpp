@@ -3,6 +3,9 @@
 #include "agent.h"
 
 #include <QDBusConnection>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QDir>
 #include <QFile>
 #include <QJsonDocument>
@@ -18,6 +21,20 @@ Talk::Talk(QObject *parent)
     connect(&m_proc, &QProcess::readyReadStandardOutput, this, &Talk::readEvents);
     m_serve.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     connect(&m_serve, &QProcess::readyReadStandardOutput, this, &Talk::readServe);
+    // The phone's agent kept warm from the start (`live serve`), not per conversation: a
+    // conversation's first request waited ~12 s for it. Again if it ends (later and later).
+    connect(&m_serve, &QProcess::finished, this, [this] {
+        m_serveReady = false;
+        m_serveFailures = qMin(m_serveFailures + 1, 6);
+        QTimer::singleShot(5000 * m_serveFailures, this, [this] {
+            if (m_serve.state() == QProcess::NotRunning && liveReady())
+                toServe(QJsonObject{{QStringLiteral("context"), true}});
+        });
+    });
+    QTimer::singleShot(15000, this, [this] {    // (after the shell's own start)
+        if (liveReady() && m_serve.state() == QProcess::NotRunning)
+            toServe(QJsonObject{{QStringLiteral("context"), true}});
+    });
     // (Say, for a reminder: org.mobarchy.Frigg on the shell's name)
     QDBusConnection::sessionBus().registerObject(QStringLiteral("/org/mobarchy/Frigg"),
                                                  QStringLiteral("org.mobarchy.Frigg"), this,
@@ -132,12 +149,8 @@ void Talk::startLive()
         send("stop");
     }
     m_liveOn = true;
-    // the phone's agent warmed now, while the conversation connects
-    if (m_serve.state() == QProcess::NotRunning) {
-        m_serveReady = false;
-        m_servePending.clear();
-        m_serve.start(Agent::program(), {QStringLiteral("live"), QStringLiteral("serve")});
-    }
+    // what was said lately, for her (the warm agent answers at once)
+    toServe(QJsonObject{{QStringLiteral("context"), true}});
     if (!m_liveStart) {
         m_liveStart = new QTimer(this);
         m_liveStart->setSingleShot(true);
@@ -165,15 +178,6 @@ void Talk::endLive()
     m_liveFirst.clear();
     if (m_liveStart)
         m_liveStart->stop();
-    // the warm agent goes with the conversation (its stdin closed: it ends its session)
-    if (m_serve.state() != QProcess::NotRunning) {
-        m_serve.closeWriteChannel();
-        QProcess *serve = &m_serve;
-        QTimer::singleShot(8000, this, [serve] {
-            if (serve->state() != QProcess::NotRunning)
-                serve->kill();
-        });
-    }
     m_doing.clear();
     m_state = QStringLiteral("idle");
     emit stateChanged();
@@ -200,6 +204,8 @@ void Talk::liveState(const QString &state)
 
 void Talk::liveHeard(const QString &text)
 {
+    if (m_liveOn && !text.trimmed().isEmpty())
+        toServe(QJsonObject{{QStringLiteral("note"), QStringLiteral("user")}, {QStringLiteral("text"), text}});
     m_heard = text;
     m_said.clear();
     m_error.clear();
@@ -208,6 +214,8 @@ void Talk::liveHeard(const QString &text)
 
 void Talk::liveSaid(const QString &text)
 {
+    if (m_liveOn && !text.trimmed().isEmpty())
+        toServe(QJsonObject{{QStringLiteral("note"), QStringLiteral("assistant")}, {QStringLiteral("text"), text}});
     m_said = text;
     emit textChanged();
 }
@@ -229,16 +237,51 @@ void Talk::liveFinished()
     emit finished();
 }
 
+// The token straight from ElevenLabs (the key from agent.env, the agent's id from
+// `live setup`'s file): ~0.3 s, where `mobarchy-agent live token` took 2.5 (Python's start).
+// Without them, the agent asks.
 void Talk::fetchLiveToken()
 {
-    auto *proc = new QProcess(this);
-    connect(proc, &QProcess::finished, this, [this, proc] {
-        proc->deleteLater();
-        const QJsonObject o = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
-        const QString token = o.value(QStringLiteral("token")).toString();
-        emit liveToken(token, token.isEmpty() ? o.value(QStringLiteral("error")).toString(tr("No token")) : QString());
+    QString key;
+    for (const QString &path : {QDir::homePath() + QStringLiteral("/.config/mobarchy/agent.env"),
+                                QStringLiteral("/etc/mobarchy/agent.env")}) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly))
+            continue;
+        for (const QByteArray &raw : f.readAll().split('\n')) {
+            const QByteArray line = raw.trimmed();
+            if (line.startsWith("ELEVENLABS_API_KEY="))
+                key = QString::fromUtf8(line.mid(19)).trimmed().remove(QLatin1Char('"')).remove(QLatin1Char('\''));
+        }
+        break;
+    }
+    QFile state(QDir::homePath() + QStringLiteral("/.config/mobarchy/frigg-elevenlabs.json"));
+    const QString agent = state.open(QIODevice::ReadOnly)
+        ? QJsonDocument::fromJson(state.readAll()).object().value(QStringLiteral("agent_id")).toString() : QString();
+    if (key.isEmpty() || agent.isEmpty()) {
+        auto *proc = new QProcess(this);
+        connect(proc, &QProcess::finished, this, [this, proc] {
+            proc->deleteLater();
+            const QJsonObject o = QJsonDocument::fromJson(proc->readAllStandardOutput()).object();
+            const QString token = o.value(QStringLiteral("token")).toString();
+            emit liveToken(token, token.isEmpty() ? o.value(QStringLiteral("error")).toString(tr("No token")) : QString());
+        });
+        proc->start(Agent::program(), {QStringLiteral("live"), QStringLiteral("token"), QStringLiteral("--json")});
+        return;
+    }
+    if (!m_net)
+        m_net = new QNetworkAccessManager(this);
+    QNetworkRequest req(QUrl(QStringLiteral("https://api.elevenlabs.io/v1/convai/conversation/token?agent_id=") + agent));
+    req.setRawHeader("xi-api-key", key.toUtf8());
+    req.setTransferTimeout(15000);
+    QNetworkReply *reply = m_net->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        reply->deleteLater();
+        const QString token = QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("token")).toString();
+        emit liveToken(token, token.isEmpty()
+                                  ? tr("Frigg can't reach ElevenLabs: is there a network? (%1)").arg(reply->errorString())
+                                  : QString());
     });
-    proc->start(Agent::program(), {QStringLiteral("live"), QStringLiteral("token"), QStringLiteral("--json")});
 }
 
 // The "phone" tool: to the warm agent (live serve), one JSON line; its events come back by id.
@@ -246,9 +289,12 @@ void Talk::askPhone(const QString &id, const QString &request)
 {
     m_doing = tr("asking the phone");
     emit textChanged();
-    const QByteArray line = QJsonDocument(QJsonObject{{QStringLiteral("id"), id},
-                                                      {QStringLiteral("request"), request}})
-                                .toJson(QJsonDocument::Compact) + '\n';
+    toServe(QJsonObject{{QStringLiteral("id"), id}, {QStringLiteral("request"), request}});
+}
+
+void Talk::toServe(const QJsonObject &message)
+{
+    const QByteArray line = QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
     if (m_serve.state() == QProcess::NotRunning) {
         m_serveReady = false;
         m_servePending.clear();
@@ -266,8 +312,12 @@ void Talk::readServe()
         const QJsonObject e = QJsonDocument::fromJson(m_serve.readLine().trimmed()).object();
         const QString kind = e.value(QStringLiteral("kind")).toString();
         const QString text = e.value(QStringLiteral("text")).toString();
-        if (kind == QLatin1String("ready")) {
+        if (kind == QLatin1String("context")) {
+            if (!text.isEmpty() && m_liveOn)
+                emit liveContext(text);
+        } else if (kind == QLatin1String("ready")) {
             m_serveReady = true;
+            m_serveFailures = 0;
             m_serve.write(m_servePending);
             m_servePending.clear();
         } else if (kind == QLatin1String("tool") && m_liveOn) {
@@ -319,6 +369,9 @@ void Talk::launch(bool enroll)
 
 void Talk::enroll()
 {
+    // (learning the voice is her own engine's: a live conversation ends first, or both talk)
+    if (m_liveOn)
+        endLive();
     m_heard.clear();
     m_said.clear();
     m_doing.clear();

@@ -11,6 +11,8 @@
 
 #include <QObject>
 #include <QProcess>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
 #include <QTimer>
 #include <QtQml/qqmlregistration.h>
 
@@ -120,6 +122,9 @@ signals:
     void finished();
     void liveToken(const QString &token, const QString &error);
     void phoneAnswered(const QString &id, const QString &answer);
+    // what was said lately, for the live agent (its conversations start blank): the page gives
+    // it to her as context
+    void liveContext(const QString &text);
 
 private:
     void readEvents();
@@ -149,7 +154,10 @@ private:
     QProcess m_serve;
     QByteArray m_servePending;      // requests written before it is ready
     bool m_serveReady = false;
+    int m_serveFailures = 0;
+    QNetworkAccessManager *m_net = nullptr;
     void readServe();
+    void toServe(const QJsonObject &message);
     QTimer *m_liveStart = nullptr;   // a live start that never got going ends, said so
     void endLive();
 };

@@ -42,3 +42,20 @@ def test_a_network_that_is_not_there_is_tried_again(monkeypatch):
     except live.LiveError as e:
         assert "network" in str(e)
     assert len(calls) == 3
+
+
+def test_context_is_the_last_said():
+    class T:
+        def __init__(self, role, text):
+            self.role, self.text = role, text
+
+    class C:
+        turns = [T("user", "hei"), T("tool", "x"), T("assistant", "hallo"), T("user", "")]
+    text = live.context(C())
+    assert "Eieren: hei" in text and "hallo" in text and "x" not in text.split("\n", 1)[1]
+
+
+def test_no_context_without_turns():
+    class C:
+        turns = []
+    assert live.context(C()) == ""

@@ -8,6 +8,7 @@
 </head><body>
 <script>
 let talk = null, conversation = null, wanted = false
+let context = ""        // what was said lately (Talk.liveContext), given once she is connected
 const pending = {}      // the phone tool's calls waiting for their answer, by id
 let nextId = 0
 
@@ -54,6 +55,8 @@ async function begin() {
             onMessage: (m) => m.source === "user" ? talk.liveHeard(m.message) : talk.liveSaid(m.message),
             onError: (e) => talk.liveError(String(e && e.message || e)),
         })
+        if (context)
+            conversation.sendContextualUpdate(context)
         if (!wanted)
             end()
     } catch (e) {
@@ -77,13 +80,22 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
         return
     }
     console.info("frigg-live: on the web channel")
+    // (loaded ahead, with the shell: a conversation starts when Talk says, and ends with it)
+    talk.liveChanged.connect(() => {
+        if (talk.liveOn && !wanted) { wanted = true; begin() }
+        else if (!talk.liveOn && wanted) { wanted = false; end() }
+    })
+    talk.liveContext.connect((text) => {
+        context = text
+        if (conversation)
+            conversation.sendContextualUpdate(text)
+    })
     talk.phoneAnswered.connect((id, answer) => {
         const resolve = pending[id]
         delete pending[id]
         if (resolve) resolve(answer)
     })
-    wanted = true
-    begin()
+    if (talk.liveOn) { wanted = true; begin() }
 })
 // the shell ends it by unloading the page
 window.addEventListener("pagehide", () => { wanted = false; end() })

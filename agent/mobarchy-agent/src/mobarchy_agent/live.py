@@ -31,6 +31,9 @@ TOOL = "phone"
 LLM = "claude-sonnet-5-5"
 TURN_TIMEOUT_S = 300
 QUIET_END_S = 120
+MAX_DURATION_S = 1800
+CONTEXT_TURNS = 12      # of the chat's conversation, given to her as a conversation starts
+CONTEXT_CHARS = 300
 TTS_MODEL = "eleven_flash_v2_5"
 
 PROMPT = (
@@ -121,7 +124,9 @@ def agent_config(tool_id: str) -> dict:
         # (no "are you there?" when the owner is quiet: she waits; after two quiet minutes the
         # conversation ends by itself)
         "turn": {"turn_eagerness": "normal", "turn_model": "turn_v3", "turn_timeout": TURN_TIMEOUT_S,
-                 "silence_end_call_timeout": QUIET_END_S}},
+                 "silence_end_call_timeout": QUIET_END_S},
+        # (ten minutes cut a conversation off in the middle; the quiet end above ends idle ones)
+        "conversation": {"max_duration_seconds": MAX_DURATION_S}},
         # (a reminder's answer is what she opens with: Talk.Say, the page's override)
         "platform_settings": {"overrides": {"conversation_config_override": {"agent": {"first_message": True}}}}}
 
@@ -156,11 +161,23 @@ def token() -> str:
 
 # --- the phone's agent, kept warm for a live conversation --------------------------------
 
-WARMUP = ("(Frigg's live voice conversation starts now: the owner's requests to you come from it, "
+WARMUP = ("(You are now also the phone's agent for Frigg's live voice conversations: the owner's requests "
+          "come from them, "
           "spoken, through her, and your answers are read aloud: keep them short. The owner watches the "
           "screen while you work: where you can, do things in the apps on the screen (launch the app, tap, "
           "type into its fields) so the owner sees it happen, rather than with shell commands or web APIs "
           "in the background. Nothing to do yet: answer only \"ok\".)")
+
+
+def context(conv) -> str:
+    """What was said lately (the chat's conversation, Frigg's turns in it): she starts each
+    conversation blank, and was given nothing of the last."""
+    said = [t for t in conv.turns if t.role in ("user", "assistant") and t.text.strip()][-CONTEXT_TURNS:]
+    if not said:
+        return ""
+    who = {"user": "Eieren", "assistant": "Du/telefonen"}
+    lines = [f"{who[t.role]}: {t.text.strip()[:CONTEXT_CHARS]}" for t in said]
+    return "Det siste i samtalen med eieren (fra før denne økten):\n" + "\n".join(lines)
 
 
 def _out(**event) -> None:
@@ -169,11 +186,13 @@ def _out(**event) -> None:
 
 async def serve() -> int:
     """`mobarchy-agent live serve`: the phone's agent (Claude Code, stream-json) kept running
-    for as long as a live conversation is, so the "phone" tool's answers come without a cold
-    start each time (~10 s of it, measured on comet). Requests come on stdin as JSON lines,
-    {"id", "request"}; out come {"id", "kind": "tool", "text", "screen"} as it works and
-    {"id", "kind": "answer", "text"} at the end. Each is a turn of the chat's conversation, as
-    the chat's own are (and Frigg's were)."""
+    and warm, from the shell's start, so the "phone" tool's answers come without a cold start
+    (~10 s of it, measured on comet). Requests come on stdin as JSON lines: {"id", "request"}
+    (out come {"id", "kind": "tool", "text", "screen"} as it works and {"id", "kind":
+    "answer", "text"} at the end; each a turn of the chat's conversation, as the chat's own
+    are), {"note": "user"|"assistant", "text"} (what was said in a live conversation, into
+    the chat's conversation), {"context": true} (what was said lately: {"kind": "context"}).
+    When the chat moves on (a turn of its own), the session is joined and warmed again."""
     import sys
 
     from . import agents
@@ -203,26 +222,62 @@ async def serve() -> int:
             await session.start(resume=chat)
         return conv
 
-    # Warm before the first request: Claude Code starts its tools and loads the session only
-    # with a first message (the first answer took ~7 s more, even after waiting), so it gets
-    # a short one of its own. It is in Claude's session, not in the chat's conversation.
-    await join_chat()
-    try:
-        async for _kind, _value in session.ask(WARMUP):
-            pass
-    except RuntimeError:
-        await session.close()
-        await session.start()
+    # Warm before a request: Claude Code starts its tools and loads the session only with a
+    # first message (the first answer took ~7 s more, even after waiting), so it gets a short
+    # one of its own. It is in Claude's session, not in the chat's conversation.
+    busy = asyncio.Lock()
+
+    async def warm() -> None:
+        async with busy:
+            await join_chat()
+            try:
+                async for _kind, _value in session.ask(WARMUP):
+                    pass
+            except RuntimeError:
+                await session.close()
+                await session.start()
+
+    async def follow_chat() -> None:
+        """The chat moved on (its own turn): its session joined and warmed now, not at the
+        next request."""
+        while True:
+            await asyncio.sleep(5)
+            if busy.locked():
+                continue
+            chat = agents.current_conversation(False).sessions.get("claude")
+            if chat and chat != session.session_id:
+                await warm()
+
+    await warm()
     _out(kind="ready")
+    follower = asyncio.create_task(follow_chat())
     try:
         while line := await reader.readline():
             try:
                 req = json.loads(line)
-                rid, text = str(req["id"]), str(req["request"])
-            except (ValueError, KeyError):
+            except ValueError:
                 continue
-            conv = await join_chat()
-            conv.add("user", text, "claude")
+            # what the owner and Frigg said, into the chat's conversation: the chat, the next
+            # conversation and the agent (bridged) know it
+            if req.get("context"):
+                _out(kind="context", text=context(agents.current_conversation(False)))
+                continue
+            if req.get("note") in ("user", "assistant") and str(req.get("text", "")).strip():
+                conv = agents.current_conversation(False)
+                conv.add(req["note"], str(req["text"]).strip(), "frigg")
+                conv.save()
+                continue
+            if "request" not in req:
+                continue
+            rid, text = str(req.get("id", "")), str(req["request"])
+            await busy.acquire()
+            try:
+                conv = await join_chat()
+            except Exception as e:  # noqa: BLE001
+                busy.release()
+                _out(id=rid, kind="answer", text=f"The phone's agent did not start: {e}")
+                continue
+            conv.add("tool", f"Frigg asked the phone: {text}", "frigg")
             conv.save()
             prompt = conv.bridged_prompt("claude", text)
             answer: list[str] = []
@@ -253,7 +308,9 @@ async def serve() -> int:
                 conv.sessions["claude"] = session.session_id
             conv.seen["claude"] = len(conv.turns)
             conv.save()
+            busy.release()
             _out(id=rid, kind="answer", text=said)
     finally:
+        follower.cancel()
         await session.close()
     return 0
