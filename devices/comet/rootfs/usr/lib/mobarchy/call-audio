@@ -59,6 +59,8 @@ EXTRA = {"Voice Call Mic Source": "Builtin_MIC"}
 LINUX_ROUTES = ["speaker", "adapted-speaker", "primary-playback -> speaker", "microphones",
                 "microphones -> primary-capture-0"]
 LINUX_EXTRA = ["MIC HW Gain At High Power Mode (cB)", "MIC Record Soft Gain (dB)"]
+# of them, the speaker amps' (the codecs', not AoC's routing)
+AMP_ROUTES = ["speaker", "adapted-speaker"]
 # which sets them all; Pixel's HAL, starting, sets its mixer defaults (the same: the amps
 # off), so they are set again whenever it registers
 AUDIO_UP = "/usr/lib/mobarchy/audio-up"
@@ -292,6 +294,8 @@ class Paths:
     def __init__(self, path: str):
         root = ET.parse(path).getroot()
         self.paths = {p.get("name"): p for p in root.findall("path")}
+        # the mixer's defaults (the file's top-level controls): what the HAL starts from
+        self.defaults = {c.get("name"): c.get("value") for c in root.findall("ctl")}
 
     def controls(self, names: list[str]) -> list[tuple[str, str]]:
         """The (control, value) pairs of these paths, nested paths included, in order."""
@@ -369,6 +373,13 @@ class CallAudio:
             return
         if self.hal:
             self.save([n for n, _ in self.paths.controls(LINUX_ROUTES)] + LINUX_EXTRA)
+            # The amps as the HAL expects to find them: off, at their defaults. Linux's speaker
+            # route (both amps on, at the speaker's volume) left as it was, the earpiece's path,
+            # which turns only the top amp on and its gain down, played through both at full:
+            # every call was on the speaker, and Speaker changed nothing (2026-12-03).
+            for name, _ in self.paths.controls(AMP_ROUTES):
+                if name in self.paths.defaults:
+                    cset(name, self.paths.defaults[name])
             try:
                 self.hal.start(self.speaker, self.muted)
                 self.hal_on = True
