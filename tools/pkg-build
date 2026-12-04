@@ -49,7 +49,8 @@ docker run --rm --platform linux/arm64 --memory "$memory" --cpus $(( jobs + 2 ))
         ln -sf built.db.tar.zst /tmp/built/built.db
         printf "[built]\nSigLevel = Never\nServer = file:///tmp/built\n" >> /etc/pacman.conf
     fi
-    pacman -Syu --noconfirm --needed --disable-sandbox base-devel >/dev/null
+    # (not the kernel and the firmware: a container boots neither, and the mirrors are slow with them)
+    pacman -Syu --noconfirm --needed --disable-sandbox --ignore linux-aarch64 --ignore "linux-firmware*" base-devel >/dev/null
     # Dependencies are installed here, as root: makepkg --syncdeps would need sudo, and
     # setuid does not work under qemu-user.
     deps=$(bash -c "source /pkg/PKGBUILD; printf \"%s\n\" \"\${depends[@]}\" \"\${makedepends[@]}\" \"\${checkdepends[@]}\"")

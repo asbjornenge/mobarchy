@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""The phone's contacts and call log, as BlueZ's phonebook server (obexd, PBAP) reads them, for
+a car (ADR 0058): ~/phonebook/telecom/pb/N.vcf (0 the owner's card), and the call histories
+ich (received), och (dialled), mch (missed), cch (all), newest first.
+
+From the contacts the phone keeps (~/.local/share/mobarchy/contacts/*.vcf, the accounts'
+vCards; those with a number) and its call log (~/.local/share/mobarchy/calls.json). Written
+anew each time (mobarchy-phonebook.path runs it when either changes).
+"""
+import json
+import re
+import shutil
+import time
+from pathlib import Path
+
+HOME = Path.home()
+CONTACTS = HOME / ".local/share/mobarchy/contacts"
+CALLS = HOME / ".local/share/mobarchy/calls.json"
+ROOT = HOME / "phonebook/telecom"
+MAX_CALLS = 100
+
+
+def cards() -> list[str]:
+    out = []
+    for f in sorted(CONTACTS.glob("*.vcf")):
+        text = f.read_text(errors="replace").replace("\r\n", "\n")
+        for card in re.findall(r"BEGIN:VCARD\n.*?\nEND:VCARD", text, re.S):
+            if re.search(r"^TEL[;:]", card, re.M):
+                out.append(card)
+    return out
+
+
+def digits(number: str) -> str:
+    return re.sub(r"[^\d]", "", number)[-8:]
+
+
+def names(all_cards: list[str]) -> dict[str, str]:
+    """The last 8 digits of each number -> the contact's name."""
+    out = {}
+    for card in all_cards:
+        fn = re.search(r"^FN[^:]*:(.*)$", card, re.M)
+        for tel in re.findall(r"^TEL[^:]*:(.*)$", card, re.M):
+            if fn and digits(tel):
+                out[digits(tel)] = fn.group(1).strip()
+    return out
+
+
+def call_card(call: dict, who: dict[str, str], kind: str) -> str:
+    number = call.get("number", "")
+    name = who.get(digits(number), "")
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.localtime(call.get("time", 0)))
+    return "\n".join(["BEGIN:VCARD", "VERSION:3.0", f"FN:{name}", f"N:{name};;;;",
+                      f"TEL;TYPE=CELL:{number}", f"X-IRMC-CALL-DATETIME;{kind}:{stamp}", "END:VCARD"])
+
+
+def write(folder: str, items: list[str]) -> None:
+    d = ROOT / folder
+    tmp = ROOT / (folder + ".new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    for i, card in enumerate(items):
+        (tmp / f"{i}.vcf").write_text(card.replace("\n", "\r\n") + "\r\n")
+    shutil.rmtree(d, ignore_errors=True)
+    tmp.rename(d)
+
+
+def main() -> None:
+    all_cards = cards()
+    who = names(all_cards)
+    owner = "\n".join(["BEGIN:VCARD", "VERSION:3.0", "FN:", "N:;;;;", "END:VCARD"])
+    write("pb", [owner] + all_cards)
+    try:
+        calls = json.loads(CALLS.read_text())
+    except (OSError, ValueError):
+        calls = []
+    calls = sorted(calls, key=lambda c: c.get("time", 0), reverse=True)[:MAX_CALLS]
+    received = [c for c in calls if not c.get("outgoing") and c.get("answered")]
+    dialled = [c for c in calls if c.get("outgoing")]
+    kind = lambda c: "DIALED" if c.get("outgoing") else "RECEIVED" if c.get("answered") else "MISSED"
+    write("ich", [call_card(c, who, "RECEIVED") for c in received])
+    write("och", [call_card(c, who, "DIALED") for c in dialled])
+    # (empty: obexd 5.88's dummy phonebook counts the missed calls with a NULL callback,
+    # foreach_vcard calls it, and it crashes on any card there: the car's "Recent calls" hung.
+    # The missed ones are in cch, marked MISSED.)
+    write("mch", [])
+    write("cch", [call_card(c, who, kind(c)) for c in calls])
+    print(f"phonebook: {len(all_cards)} contacts, {len(calls)} calls", flush=True)
+
+
+if __name__ == "__main__":
+    main()

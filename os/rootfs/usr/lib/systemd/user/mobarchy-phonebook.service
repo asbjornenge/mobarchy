@@ -1,0 +1,6 @@
+[Unit]
+Description=The contacts and call log as a car's phonebook reads them (PBAP, ADR 0058)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/mobarchy/phonebook-export

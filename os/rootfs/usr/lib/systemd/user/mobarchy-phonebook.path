@@ -1,0 +1,9 @@
+[Unit]
+Description=The phonebook for cars, written again when the contacts or the call log change
+
+[Path]
+PathChanged=%h/.local/share/mobarchy/calls.json
+PathChanged=%h/.local/share/mobarchy/contacts
+
+[Install]
+WantedBy=default.target

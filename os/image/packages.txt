@@ -47,6 +47,8 @@ mobile-broadband-provider-info
 # Bluetooth: BlueZ (bluetoothd, btattach/btmgmt); audio over it is PipeWire's (pipewire-audio)
 bluez
 bluez-utils
+# (the phonebook server for cars: PBAP, ADR 0058)
+bluez-obex
 pipewire-audio
 # Wifi (mobarchy-wifi)
 wpa_supplicant

@@ -8,12 +8,12 @@
 pkgname=ofono-sailfish
 _commit=c89e86786a5526232286c1129e16948693fc0686
 pkgver=1.29+git20260827
-pkgrel=2
+pkgrel=3
 pkgdesc='Telephony daemon (Sailfish OS branch of oFono)'
 arch=(x86_64 aarch64)
 url='https://github.com/sailfishos/ofono'
 license=(GPL-2.0-only)
-depends=(glib2 dbus libglibutil libwspcodec systemd-libs mobile-broadband-provider-info)
+depends=(glib2 dbus libglibutil libwspcodec systemd-libs mobile-broadband-provider-info bluez-libs)
 makedepends=(git dbus-glib)
 provides=(ofono)
 conflicts=(ofono)
@@ -31,7 +31,7 @@ build() {
 		--sbindir=/usr/bin --libexecdir=/usr/lib \
 		--disable-static \
 		--disable-rilmodem --disable-isimodem --disable-qmimodem \
-		--disable-bluetooth --disable-upower \
+		--disable-upower \
 		--enable-sailfish-pushforwarder \
 		--with-systemdunitdir=/usr/lib/systemd/system
 	make
