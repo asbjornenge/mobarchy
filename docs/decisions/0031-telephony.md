@@ -108,6 +108,9 @@ container starting, the HAL restarting, or up already when `call-audio` starts).
 The port config ids `call-audio` patches (`dumpsys` of `IModule/default`) are constants in
 it, as comet's mixer paths were.
 
+A call on a Bluetooth device (a car, headphones) goes through the HAL's in-call streams
+instead of the earpiece and the microphone: ADR 0058.
+
 ## Open
 
 - **The microphone in a call** is routed (EP4, the uplink) but not yet confirmed by someone

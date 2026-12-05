@@ -52,10 +52,13 @@ class Telephony : public QObject
     // modem comes up (it starts offline) or oFono restarts
     Q_PROPERTY(bool radio READ radio WRITE setRadio NOTIFY changed)
     // the device's call audio (org.mobarchy.CallAudio on the session bus, when the device
-    // has it): the loudspeaker instead of the earpiece, the microphone muted
+    // has it): the loudspeaker instead of the earpiece, the microphone muted, the call on a
+    // Bluetooth device (a car, headphones) when one is connected, or back on the phone
     Q_PROPERTY(bool callAudio READ callAudio NOTIFY audioChanged)
     Q_PROPERTY(bool speaker READ speaker NOTIFY audioChanged)
     Q_PROPERTY(bool muted READ muted NOTIFY audioChanged)
+    Q_PROPERTY(bool bluetooth READ bluetooth NOTIFY audioChanged)
+    Q_PROPERTY(bool bluetoothAvailable READ bluetoothAvailable NOTIFY audioChanged)
     // the calls now: [{path, state, number, name, incoming, active}], newest last
     Q_PROPERTY(QVariantList calls READ calls NOTIFY callsChanged)
 
@@ -77,8 +80,11 @@ public:
     bool callAudio() const { return m_callAudio; }
     bool speaker() const { return m_speaker; }
     bool muted() const { return m_muted; }
+    bool bluetooth() const { return m_bluetooth; }
+    bool bluetoothAvailable() const { return m_bluetoothAvailable; }
     Q_INVOKABLE void setSpeaker(bool on);
     Q_INVOKABLE void setMuted(bool on);
+    Q_INVOKABLE void setBluetooth(bool on);
     QVariantList calls() const { return m_calls; }
 
     // unlock the SIM: type is pinRequired ("pin"/"puk"/...); for a PUK, newPin is set too
@@ -190,6 +196,7 @@ private:
     void enforceRadio();
     QTimer *m_radioCheck = nullptr;
     bool m_callAudio = false, m_speaker = false, m_muted = false;
+    bool m_bluetooth = false, m_bluetoothAvailable = false;
     struct Call {
         QString state, number, name;
         bool outgoing = false;   // its first state was dialing/alerting

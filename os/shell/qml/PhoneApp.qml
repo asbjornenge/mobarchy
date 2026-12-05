@@ -445,17 +445,20 @@ Window {
                     }
                 }
             }
-            // the keypad, and mute and speaker (when the device has call audio)
+            // the keypad, and mute and speaker (when the device has call audio), and Bluetooth
+            // (a car, headphones: the call there or on the phone) when one is connected
             Row {
                 id: options
                 anchors { horizontalCenter: parent.horizontalCenter; bottom: hangupButton.top; bottomMargin: 40 }
-                spacing: 48
+                spacing: tel.bluetoothAvailable ? 28 : 48
                 Repeater {
                     model: [
                         { label: qsTr("Keypad"), icon: "󰌌", on: inCall.showPad, toggle: () => inCall.showPad = !inCall.showPad }
                     ].concat(tel.callAudio ? [
                         { label: qsTr("Mute"), icon: "󰍭", on: tel.muted, toggle: () => tel.setMuted(!tel.muted) },
                         { label: qsTr("Speaker"), icon: "󰕾", on: tel.speaker, toggle: () => tel.setSpeaker(!tel.speaker) }
+                    ] : []).concat(tel.bluetoothAvailable ? [
+                        { label: qsTr("Bluetooth"), icon: "󰂯", on: tel.bluetooth, toggle: () => tel.setBluetooth(!tel.bluetooth) }
                     ] : [])
                     delegate: Column {
                         id: opt

@@ -143,14 +143,14 @@ LayerWindow {
         }
     }
 
-    // In the call: mute, speaker; hang up below.
+    // In the call: mute, speaker, Bluetooth (when a device is connected); hang up below.
     Column {
         visible: !screen.ringing
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: parent.height * 0.1 }
         spacing: 48
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 56
+            spacing: screen.telephony.bluetoothAvailable ? 36 : 56
             RoundButton {
                 glyph: "󰍭"; label: qsTr("Mute"); on: screen.telephony.muted
                 onTapped: { screen.haptics.click(); screen.telephony.setMuted(!screen.telephony.muted) }
@@ -158,6 +158,11 @@ LayerWindow {
             RoundButton {
                 glyph: "󰕾"; label: qsTr("Speaker"); on: screen.telephony.speaker
                 onTapped: { screen.haptics.click(); screen.telephony.setSpeaker(!screen.telephony.speaker) }
+            }
+            RoundButton {
+                visible: screen.telephony.bluetoothAvailable
+                glyph: "󰂯"; label: qsTr("Bluetooth"); on: screen.telephony.bluetooth
+                onTapped: { screen.haptics.click(); screen.telephony.setBluetooth(!screen.telephony.bluetooth) }
             }
         }
         RoundButton {

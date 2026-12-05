@@ -197,6 +197,10 @@ void Telephony::callAudioChanged(const QString &, const QVariantMap &changed, co
         m_speaker = changed.value(QStringLiteral("Speaker")).toBool();
     if (changed.contains(QStringLiteral("Muted")))
         m_muted = changed.value(QStringLiteral("Muted")).toBool();
+    if (changed.contains(QStringLiteral("Bluetooth")))
+        m_bluetooth = changed.value(QStringLiteral("Bluetooth")).toBool();
+    if (changed.contains(QStringLiteral("BluetoothAvailable")))
+        m_bluetoothAvailable = changed.value(QStringLiteral("BluetoothAvailable")).toBool();
     emit audioChanged();
 }
 
@@ -205,6 +209,15 @@ void Telephony::setSpeaker(bool on)
     QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.mobarchy.CallAudio"),
         QStringLiteral("/org/mobarchy/CallAudio"), QStringLiteral("org.mobarchy.CallAudio"),
         QStringLiteral("SetSpeaker"));
+    m << on;
+    QDBusConnection::sessionBus().asyncCall(m);
+}
+
+void Telephony::setBluetooth(bool on)
+{
+    QDBusMessage m = QDBusMessage::createMethodCall(QStringLiteral("org.mobarchy.CallAudio"),
+        QStringLiteral("/org/mobarchy/CallAudio"), QStringLiteral("org.mobarchy.CallAudio"),
+        QStringLiteral("SetBluetooth"));
     m << on;
     QDBusConnection::sessionBus().asyncCall(m);
 }

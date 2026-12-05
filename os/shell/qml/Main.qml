@@ -512,11 +512,12 @@ QtObject {
         }
     }
 
-    // A call at the ear: the proximity sensor, while a call is up on the earpiece; near, the
+    // A call at the ear: the proximity sensor, while a call is up on the earpiece (not the
+    // speaker, not a Bluetooth device); near, the
     // screen goes black and takes no touches (CallShade). No screen timeout during a call.
     readonly property bool inCall: telephony.calls.some(c => c.state === "active" || c.state === "dialing"
                                                          || c.state === "alerting" || c.state === "held")
-    readonly property Proximity proximity: Proximity { active: shell.inCall && !shell.telephony.speaker }
+    readonly property Proximity proximity: Proximity { active: shell.inCall && !shell.telephony.speaker && !shell.telephony.bluetooth }
     // A call with the phone locked: taken over the lock screen, without unlocking.
     readonly property CallScreen callScreen: CallScreen {
         telephony: shell.telephony

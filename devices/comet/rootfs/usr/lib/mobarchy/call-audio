@@ -22,17 +22,31 @@ audio-up into /var/lib/mobarchy/audio):
 Every control a call changes is read first and written back when the call ends, so music
 and the microphones are as they were.
 
+Through a Bluetooth hands-free device (a car, headphones), with the HAL (ADR 0058): Pixel's
+own path for that is closed to Linux (its Bluetooth HAL hands the SCO audio to AoC itself),
+so the call goes as Android records a call and plays "in-call music": the downlink patched
+to the HAL's in-call capture stream, its in-call playback stream patched to the uplink, and
+the two carried to and from the device's hands-free nodes in PipeWire (oFono's SCO link).
+The device takes the call from dialing on (the ringback tone in it too) when it is
+connected; the Phone app can move it to the phone and back.
+
 It follows oFono on the system bus (calls dialing/alerting/active/held mean audio), and
 offers org.mobarchy.CallAudio on the session bus, so the Phone app can switch to the
-speaker and mute the microphone without knowing this device:
+speaker or a Bluetooth device and mute the microphone without knowing this device:
 
-  properties  Active (b), Speaker (b), Muted (b)
-  methods     SetSpeaker(b), SetMuted(b)
+  properties  Active (b), Speaker (b), Muted (b), Bluetooth (b), BluetoothAvailable (b)
+  methods     SetSpeaker(b), SetMuted(b), SetBluetooth(b)
 """
+import array
 import ctypes
+import json
+import mmap
 import os
+import struct
 import subprocess
 import sys
+import threading
+import time
 import xml.etree.ElementTree as ET
 
 import gi
@@ -76,6 +90,15 @@ HAL_SPEAKER = 100001
 HAL_MIC = 101001
 IN_CALL, NORMAL = 2, 0  # AudioMode
 VOICE_VOLUME = 1.0
+# its mix ports for a call's audio to and from the host: in-call capture (the downlink, 48 kHz
+# mono) and in-call playback (into the uplink, 48 kHz stereo)
+IN_CALL_CAPTURE = 1006
+IN_CALL_PLAYBACK = 8
+# the downlink from in-call capture is quiet (speech peaks near -15 dBFS): +12 dB for the
+# Bluetooth device
+BT_DOWNLINK_GAIN = 4
+# PipeWire's profile of a Bluetooth device for calls (mSBC when both ends have it)
+HFP_PROFILE = "headset-head-unit"
 
 IFACE = """
 <node>
@@ -83,8 +106,11 @@ IFACE = """
     <property name="Active" type="b" access="read"/>
     <property name="Speaker" type="b" access="read"/>
     <property name="Muted" type="b" access="read"/>
+    <property name="Bluetooth" type="b" access="read"/>
+    <property name="BluetoothAvailable" type="b" access="read"/>
     <method name="SetSpeaker"><arg name="on" type="b" direction="in"/></method>
     <method name="SetMuted"><arg name="on" type="b" direction="in"/></method>
+    <method name="SetBluetooth"><arg name="on" type="b" direction="in"/></method>
   </interface>
 </node>
 """
@@ -126,7 +152,8 @@ class AudioHal:
     Transaction codes are the AIDL methods' order (FIRST_CALL_TRANSACTION = 1)."""
 
     # IModule
-    GET_TELEPHONY, SET_AUDIO_PATCH, RESET_AUDIO_PATCH = 2, 17, 19
+    GET_TELEPHONY, GET_AUDIO_PATCHES, OPEN_INPUT_STREAM, OPEN_OUTPUT_STREAM = 2, 8, 14, 15
+    SET_AUDIO_PATCH, SET_AUDIO_PORT_CONFIG, RESET_AUDIO_PATCH, RESET_AUDIO_PORT_CONFIG = 17, 18, 19, 20
     SET_MIC_MUTE, UPDATE_AUDIO_MODE = 26, 28
     # ITelephony
     SWITCH_AUDIO_MODE, SET_TELECOM_CONFIG = 2, 3
@@ -188,7 +215,8 @@ class AudioHal:
         self.call(self.telephony, self.SWITCH_AUDIO_MODE, mode)
         self.call(self.module, self.UPDATE_AUDIO_MODE, mode)
 
-    def start(self, speaker: bool, muted: bool) -> None:
+    def begin(self, muted: bool) -> None:
+        """The call's mode and settings, before its routes."""
         self.mode(IN_CALL)
 
         def telecom(req):
@@ -206,8 +234,45 @@ class AudioHal:
 
         self.call(self.telephony, self.SET_TELECOM_CONFIG, fill=telecom)
         self.set_muted(muted)
-        self.uplink = self.patch(HAL_MIC, TELEPHONY_TX)
+
+    def phone_routes(self, speaker: bool) -> None:
+        """The phone's own: the microphone to the uplink, the downlink to the earpiece or the
+        speaker."""
+        if self.uplink is None:
+            self.uplink = self.patch(HAL_MIC, TELEPHONY_TX)
         self.set_speaker(speaker)
+
+    def no_phone_routes(self) -> None:
+        """Ours, and any other patch between the telephony ports and the phone's speakers and
+        microphones: the HAL makes its own too (the earpiece's and the microphone's, seen
+        twice over in a call), and a call on a Bluetooth device played at the ear as well."""
+        self.reset(self.downlink)
+        self.reset(self.uplink)
+        self.downlink = self.uplink = None
+        phone = {HAL_EARPIECE, HAL_SPEAKER, HAL_MIC}
+        try:
+            patches = self.patches()
+        except OSError as e:
+            log(f"  {e}")
+            patches = []
+        for pid, sources, sinks in patches:
+            if ({TELEPHONY_RX, TELEPHONY_TX} & set(sources + sinks)) and (phone & set(sources + sinks)):
+                log(f"  the HAL's patch {pid} {sources} -> {sinks} taken away")
+                self.reset(pid)
+
+    def patches(self) -> list[tuple[int, list[int], list[int]]]:
+        """getAudioPatches: (id, source configs, sink configs)."""
+        r = self.call(self.module, self.GET_AUDIO_PATCHES)
+        _, n = r.read_int32()
+        out = []
+        for _ in range(n):
+            r.read_int32()  # not null
+            _, size = r.read_int32()
+            w = [r.read_int32()[1] for _ in range(size // 4 - 1)]
+            ns = w[1]
+            nk = w[2 + ns]
+            out.append((w[0], w[2:2 + ns], w[3 + ns:3 + ns + nk]))
+        return out
 
     def set_speaker(self, on: bool) -> None:
         self.reset(self.downlink)
@@ -217,15 +282,435 @@ class AudioHal:
     def set_muted(self, on: bool) -> None:
         self.call(self.module, self.SET_MIC_MUTE, int(on))
 
+    # --- the in-call streams (a Bluetooth device's call) -------------------------------
+
+    def patch_ids(self, sources: list[int], sinks: list[int]) -> int:
+        body = [0, len(sources), *sources, len(sinks), *sinks, 0, 0]
+
+        def fill(req):
+            req.append_int32(1)
+            req.append_int32(4 + 4 * len(body))
+            for v in body:
+                req.append_int32(v)
+
+        r = self.call(self.module, self.SET_AUDIO_PATCH, fill=fill)
+        r.read_int32()
+        r.read_int32()
+        return r.read_int32()[1]
+
+    def mix_config(self, port: int, handle: int) -> int:
+        """setAudioPortConfig for a mix port, as the HAL suggests it (its rate, channels and
+        format): its id. The use case is MIC: the HAL refuses VOICE_CALL/VOICE_DOWNLINK for a
+        port config (the stream's metadata says VOICE_CALL)."""
+        mixext = _parcelable([handle, 2, 1, 0, 0, 0])  # handle, usecase source(2)=MIC, 0, 0, 0
+        words = _parcelable([0, port, 0, 0, 0, 0, 0, 1, 2, 1, *mixext])  # ...ext: mix(2)
+        for _ in range(2):
+            r = self.call(self.module, self.SET_AUDIO_PORT_CONFIG, fill=_filler([1] + words))
+            _, applied = r.read_int32()
+            r.read_int32()  # not null
+            _, size = r.read_int32()
+            suggested = [size] + [r.read_int32()[1] & 0xFFFFFFFF for _ in range(size // 4 - 1)]
+            if applied:
+                return suggested[1]
+            words = suggested
+        raise OSError(f"the HAL took no config for mix port {port}")
+
+    def reset_config(self, config: int) -> None:
+        try:
+            self.call(self.module, self.RESET_AUDIO_PORT_CONFIG, config)
+        except OSError as e:
+            log(f"  {e}")
+
+    def open_stream(self, output: bool, config: int) -> "HalStream":
+        """openInputStream / openOutputStream on a mix port config, 10 ms buffers."""
+        if output:
+            # SourceMetadata{[PlaybackTrackMetadata{usage VOICE_COMMUNICATION(2), content
+            # SPEECH(1), gain 1, channelMask layoutMask STEREO, sourceDevice null, tags []}]};
+            # the offload info null; the callbacks left out (by the parcelable's size: null)
+            track = _parcelable([2, 1, _f32(1.0), 1, 3, 3, 0, 0])
+            body = [config, 1, *_parcelable([1, 1, *track]), 0, *_i64(480)]
+            code = self.OPEN_OUTPUT_STREAM
+        else:
+            # SinkMetadata{[RecordTrackMetadata{source VOICE_CALL(4), gain 1, device null,
+            # channelMask layoutMask MONO, tags []}]}
+            track = _parcelable([4, _f32(1.0), 0, 1, 3, 1, 0])
+            body = [config, 1, *_parcelable([1, 1, *track]), *_i64(480)]
+            code = self.OPEN_INPUT_STREAM
+        r = self.call(self.module, code, fill=_filler([1] + _parcelable(body)))
+        r.read_int32()
+        r.read_int32()
+        stream = r.read_object()
+        keep = self.reply
+        r.read_int32()
+        r.read_int32()
+        command, reply = _read_mq(r), _read_mq(r)
+        _, frame = r.read_int32()
+        _, frames = r.read_int64()
+        r.read_int32()
+        _, tag = r.read_int32()
+        if tag != 0:
+            raise OSError("the stream's buffer is not a queue")
+        data = _read_mq(r)
+        iface = "android.hardware.audio.core.IStreamOut" if output else "android.hardware.audio.core.IStreamIn"
+        return HalStream(self, self.gbinder.Client(stream, iface), keep, command, reply, data,
+                         frame * frames)
+
     def stop(self) -> None:
-        self.reset(self.downlink)
-        self.reset(self.uplink)
-        self.downlink = self.uplink = None
+        self.no_phone_routes()
         try:
             self.set_muted(False)
             self.mode(NORMAL)
         except OSError as e:
             log(f"  {e}")
+
+
+# --- stable AIDL parcels, as 32-bit words ---------------------------------------------------
+
+def _parcelable(fields: list[int]) -> list[int]:
+    """A parcelable: its size in bytes (the size word included), then its fields."""
+    return [4 * (len(fields) + 1), *fields]
+
+
+def _f32(x: float) -> int:
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def _i64(v: int) -> list[int]:
+    return [v & 0xFFFFFFFF, (v >> 32) & 0xFFFFFFFF]
+
+
+def _filler(words: list[int]):
+    def fill(req):
+        for w in words:
+            req.append_int32(w & 0xFFFFFFFF)
+    return fill
+
+
+def _read_mq(r) -> "Queue":
+    """An MQDescriptor{GrantorDescriptor[] grantors; NativeHandle handle; int quantum;
+    int flags} (each ParcelFileDescriptor: not-null, 0, the fd)."""
+    r.read_int32()
+    r.read_int32()
+    _, n = r.read_int32()
+    grantors = []
+    for _ in range(n):
+        r.read_int32()
+        r.read_int32()
+        _, fd_index = r.read_int32()
+        _, offset = r.read_int32()
+        _, extent = r.read_int64()
+        grantors.append((fd_index, offset, extent))
+    r.read_int32()
+    r.read_int32()
+    _, nfds = r.read_int32()
+    fds = []
+    for _ in range(nfds):
+        r.read_int32()
+        r.read_int32()
+        fds.append(r.read_dup_fd())
+    _, nints = r.read_int32()
+    for _ in range(nints):
+        r.read_int32()
+    r.read_int32()  # quantum
+    r.read_int32()  # flags
+    return Queue(grantors, fds)
+
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.mmap.restype = ctypes.c_void_p
+_libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+_libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+SYS_FUTEX = 98  # aarch64
+FUTEX_WAKE_BITSET = 10
+
+
+class Queue:
+    """A fast message queue (libfmq, SynchronizedReadWrite) in shared memory: its grantors
+    are the read counter, the write counter (64-bit, never wrapped), the ring, and an event
+    word (a futex) the other side waits on."""
+
+    def __init__(self, grantors, fds):
+        end = max(off + ext for _, off, ext in grantors)
+        self.length = (end + 4095) // 4096 * 4096
+        try:
+            base = _libc.mmap(None, ctypes.c_size_t(self.length), mmap.PROT_READ | mmap.PROT_WRITE,
+                              mmap.MAP_SHARED, fds[0], ctypes.c_long(0))
+        finally:
+            for fd in fds:
+                os.close(fd)
+        if base in (None, ctypes.c_void_p(-1).value):
+            raise OSError(ctypes.get_errno(), "mmap of a stream's queue")
+        self.base = base
+        (_, self.rp, _), (_, self.wp, _), (_, self.data, self.size) = grantors[:3]
+        self.ev = grantors[3][1] if len(grantors) > 3 else None
+
+    def _counter(self, off: int):
+        return ctypes.c_uint64.from_address(self.base + off)
+
+    def available(self) -> int:
+        return self._counter(self.wp).value - self._counter(self.rp).value
+
+    def write(self, b: bytes) -> None:
+        w = self._counter(self.wp).value
+        if self.size - (w - self._counter(self.rp).value) < len(b):
+            raise OSError("the queue is full")
+        pos = w % self.size
+        first = min(len(b), self.size - pos)
+        ctypes.memmove(self.base + self.data + pos, b, first)
+        if first < len(b):
+            ctypes.memmove(self.base + self.data, b[first:], len(b) - first)
+        self._counter(self.wp).value = w + len(b)
+
+    def read(self, n: int) -> bytes:
+        r = self._counter(self.rp).value
+        pos = r % self.size
+        first = min(n, self.size - pos)
+        b = ctypes.string_at(self.base + self.data + pos, first)
+        if first < n:
+            b += ctypes.string_at(self.base + self.data, n - first)
+        self._counter(self.rp).value = r + n
+        return b
+
+    def wake(self, mask: int) -> None:
+        """libfmq's EventFlag.wake: the bits set, and a (shared) futex wake for them."""
+        word = ctypes.c_uint32.from_address(self.base + self.ev)
+        word.value |= mask
+        _libc.syscall(SYS_FUTEX, ctypes.c_void_p(self.base + self.ev), FUTEX_WAKE_BITSET,
+                      0x7FFFFFFF, None, None, mask)
+
+    def close(self) -> None:
+        if self.base:
+            _libc.munmap(ctypes.c_void_p(self.base), ctypes.c_size_t(self.length))
+            self.base = None
+
+
+class HalStream:
+    """An open stream of the HAL: commands (StreamDescriptor.Command, 8 bytes: the union's
+    tag, padding, its int) through one queue, replies (Reply, 56 bytes) through another, the
+    audio through a third. The HAL's worker waits on the command queue's "not empty" bit."""
+
+    GET_STATUS, START, BURST = 1, 2, 3
+    NOT_FULL, NOT_EMPTY = 0x01, 0x02
+
+    def __init__(self, hal, client, keep, command, reply, data, nbytes):
+        self.hal, self.client, self.keep = hal, client, keep
+        self.command_q, self.reply_q, self.data = command, reply, data
+        self.bytes = nbytes  # a burst: the buffer's size
+
+    def command(self, tag: int, value: int = 0, timeout: float = 1.0) -> int:
+        """Send a command and wait for its reply: the bytes moved (a burst's)."""
+        self.command_q.write(struct.pack("<bxxxi", tag, value))
+        self.command_q.wake(self.NOT_EMPTY)
+        end = time.monotonic() + timeout
+        while self.reply_q.available() < 56:
+            if time.monotonic() > end:
+                raise OSError(f"the stream did not answer command {tag}")
+            time.sleep(0.0005)
+        reply = self.reply_q.read(56)
+        self.reply_q.wake(self.NOT_FULL)
+        status, count = struct.unpack_from("<ii", reply)
+        if status:
+            raise OSError(f"the stream refused command {tag}: status {status}")
+        return count
+
+    def close(self) -> None:
+        try:
+            common = self.hal.call(self.client, 1).read_object()  # getStreamCommon
+            self.hal.call(self.hal.gbinder.Client(common, "android.hardware.audio.core.IStreamCommon"), 1)
+        except OSError as e:
+            log(f"  closing a stream: {e}")
+        for q in (self.command_q, self.reply_q, self.data):
+            q.close()
+
+
+# --- a Bluetooth hands-free device, through PipeWire ------------------------------------
+
+def pactl(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=10)
+
+
+def bt_card() -> dict | None:
+    """A connected Bluetooth device that can take a call (PipeWire's card with the hands-free
+    profile available): {name, profile (its active one)}."""
+    try:
+        cards = json.loads(pactl("-f", "json", "list", "cards").stdout or "[]")
+    except (ValueError, subprocess.TimeoutExpired):
+        return None
+    for card in cards:
+        profiles = card.get("profiles", {})
+        if card.get("name", "").startswith("bluez_card.") and profiles.get(HFP_PROFILE, {}).get("available"):
+            return {"name": card["name"], "profile": card.get("active_profile", "")}
+    return None
+
+
+def bt_nodes(card: str) -> tuple[str | None, str | None]:
+    """The card's hands-free sink and source (their names differ in form: '_' or ':')."""
+    key = card.removeprefix("bluez_card.").replace("_", "").replace(":", "").lower()
+    found = {}
+    for kind, prefix in (("sinks", "bluez_output."), ("sources", "bluez_input.")):
+        for line in pactl("list", "short", kind).stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) > 1 and parts[1].startswith(prefix) and not parts[1].endswith(".monitor") \
+                    and key in parts[1].replace("_", "").replace(":", "").lower():
+                found[kind] = parts[1]
+                break
+    return found.get("sinks"), found.get("sources")
+
+
+class BluetoothCall:
+    """The call's audio to and from a Bluetooth device: the downlink patched to the HAL's
+    in-call capture, read each 10 ms and played to the device's hands-free sink; the device's
+    microphone recorded and written to in-call playback, which is patched to the uplink."""
+
+    def __init__(self, hal: AudioHal, card: str):
+        self.hal, self.card = hal, card
+        self.muted = False
+        self.stopping = False
+        self.configs: list[int] = []
+        self.patches: list[int] = []
+        self.streams: list[HalStream] = []
+        self.procs: list[subprocess.Popen] = []
+        self.threads: list[threading.Thread] = []
+        self.play: subprocess.Popen | None = None
+
+    def start(self) -> None:
+        hal = self.hal
+        try:
+            capture_cfg = hal.mix_config(IN_CALL_CAPTURE, 1)
+            self.configs.append(capture_cfg)
+            playback_cfg = hal.mix_config(IN_CALL_PLAYBACK, 2)
+            self.configs.append(playback_cfg)
+            self.capture = hal.open_stream(False, capture_cfg)
+            self.streams.append(self.capture)
+            self.playback = hal.open_stream(True, playback_cfg)
+            self.streams.append(self.playback)
+            self.patches.append(hal.patch_ids([TELEPHONY_RX], [capture_cfg]))
+            self.patches.append(hal.patch_ids([playback_cfg], [TELEPHONY_TX]))
+            self.capture.command(HalStream.START)
+            self.playback.command(HalStream.START)
+        except OSError:
+            self.stop()
+            raise
+        for f in (self.downlink, self.uplink):
+            t = threading.Thread(target=f, daemon=True)
+            t.start()
+            self.threads.append(t)
+
+    def nodes(self) -> tuple[str, str] | None:
+        """Wait (a few seconds) for the device's hands-free nodes, after its profile switch."""
+        for _ in range(50):
+            if self.stopping:
+                return None
+            sink, source = bt_nodes(self.card)
+            if sink and source:
+                return sink, source
+            time.sleep(0.1)
+        log(f"  no hands-free nodes for {self.card}")
+        return None
+
+    def downlink(self) -> None:
+        """Bursts from in-call capture, all the time (the HAL's capture runs on), to the
+        device once its sink is there."""
+        threading.Thread(target=self.open_play, daemon=True).start()
+        while not self.stopping:
+            try:
+                count = self.capture.command(HalStream.BURST, self.capture.bytes)
+            except OSError as e:
+                if not self.stopping:
+                    log(f"  downlink: {e}")
+                return
+            if not count:
+                continue
+            samples = array.array("h", self.capture.data.read(count))
+            for i, x in enumerate(samples):
+                y = x * BT_DOWNLINK_GAIN
+                samples[i] = 32767 if y > 32767 else -32768 if y < -32768 else y
+            play = self.play
+            if play and play.poll() is None:
+                try:
+                    play.stdin.write(samples.tobytes())
+                    play.stdin.flush()
+                except OSError:
+                    pass
+
+    def open_play(self) -> None:
+        nodes = self.nodes()
+        if not nodes:
+            return
+        # At full: the device's own volume is the one for the call (oFono's link has no
+        # volume PipeWire can hand on, so the sink's was a software one on top: the car at
+        # 65 %, -11 dB, needed its own at maximum to be heard, 2026-12-05)
+        pactl("set-sink-volume", nodes[0], "100%")
+        pactl("set-source-volume", nodes[1], "100%")
+        self.play = self.spawn(["pw-play", "--raw", f"--target={nodes[0]}", "--rate=48000",
+                                "--channels=1", "--format=s16", "-"], stdin=subprocess.PIPE)
+        log(f"  the call to {nodes[0]}")
+
+    def uplink(self) -> None:
+        """The device's microphone (mono, in PipeWire's chunks) as stereo bursts to in-call
+        playback: all of what came, each time (a chunk is bigger than a burst)."""
+        nodes = self.nodes()
+        if not nodes:
+            return
+        rec = self.spawn(["pw-record", "--raw", f"--target={nodes[1]}", "--rate=48000",
+                          "--channels=1", "--format=s16", "-"], stdout=subprocess.PIPE)
+        log(f"  the call from {nodes[1]}")
+        mono = self.playback.bytes // 2
+        pending = b""
+        while not self.stopping:
+            chunk = os.read(rec.stdout.fileno(), 65536)
+            if not chunk:
+                return
+            pending += chunk
+            if len(pending) > mono * 8:  # behind: keep up, with the latest
+                pending = pending[-mono * 4:]
+            while len(pending) >= mono and not self.stopping:
+                m = array.array("h", pending[:mono])
+                pending = pending[mono:]
+                stereo = array.array("h", bytes(len(m) * 4))
+                if not self.muted:
+                    stereo[0::2] = m
+                    stereo[1::2] = m
+                try:
+                    self.playback.data.write(stereo.tobytes())
+                    self.playback.command(HalStream.BURST, self.playback.bytes)
+                except OSError as e:
+                    if not self.stopping:
+                        log(f"  uplink: {e}")
+                    return
+
+    def spawn(self, argv, **kw) -> subprocess.Popen:
+        p = subprocess.Popen(argv, **kw)
+        self.procs.append(p)
+        if self.stopping:
+            p.kill()
+        return p
+
+    def stop(self) -> None:
+        self.stopping = True
+        for p in self.procs:
+            p.kill()
+        for t in self.threads:
+            t.join(1.5)
+        for p in self.procs:  # (and one started meanwhile)
+            p.kill()
+            try:
+                p.wait(2)
+            except subprocess.TimeoutExpired:
+                pass
+        for patch in self.patches:
+            self.hal.reset(patch)
+        # the queues unmapped only when nothing uses them any more (else left: a thread still
+        # in a command would touch unmapped memory)
+        idle = not any(t.is_alive() for t in self.threads)
+        for s in self.streams:
+            if idle:
+                s.close()
+            else:
+                log("  a stream's thread is still busy: its queues left mapped")
+        for c in self.configs:
+            self.hal.reset_config(c)
+        self.patches, self.streams, self.configs, self.procs, self.threads = [], [], [], [], []
 
 
 def open_hal():
@@ -327,6 +812,10 @@ class CallAudio:
         self.voice = VoiceEndpoint()
         self.hal: AudioHal | None = None  # the call is the HAL's
         self.hal_on = False  # and it has it (from alerting or active on)
+        self.bluetooth = False  # the call on a Bluetooth device
+        self.bluetoothavailable = False  # (one is there, and the HAL)
+        self.card: dict | None = None  # its PipeWire card {name, profile (before the call)}
+        self.bt: BluetoothCall | None = None
         self.session = None
 
     # --- the mixer -------------------------------------------------------------------
@@ -353,10 +842,38 @@ class CallAudio:
         self.hal = open_hal()
         if self.hal:
             log("  through the audio HAL, once the call is up")
+            # a Bluetooth device connected takes the call, from now (the ringback tone in it)
+            self.card = bt_card()
+            if self.card:
+                self.bluetoothavailable = True
+                self.set_profile(True)
+                self.bluetooth = True
+                log(f"  on {self.card['name']}")
         else:
             self.mixer_on()
         self.active = True
-        self.changed("Active")
+        self.changed("Active", "Bluetooth", "BluetoothAvailable")
+
+    def set_profile(self, calls: bool) -> None:
+        """The device's hands-free profile for the call, or the one it had before."""
+        if not self.card:
+            return
+        before = self.card.get("profile") or "a2dp-sink"
+        profile = HFP_PROFILE if calls else ("a2dp-sink" if before == HFP_PROFILE else before)
+        r = pactl("set-card-profile", self.card["name"], profile)
+        if r.returncode:
+            log(f"  {self.card['name']}: no profile {profile}: {r.stderr.strip()}")
+
+    def bt_on(self) -> None:
+        self.bt = BluetoothCall(self.hal, self.card["name"])
+        self.bt.muted = self.muted
+        self.bt.start()
+        log("  the call through the Bluetooth device")
+
+    def bt_off(self) -> None:
+        if self.bt:
+            self.bt.stop()
+            self.bt = None
 
     def save(self, names) -> None:
         """Read these controls, in order, unless read already."""
@@ -381,7 +898,22 @@ class CallAudio:
                 if name in self.paths.defaults:
                     cset(name, self.paths.defaults[name])
             try:
-                self.hal.start(self.speaker, self.muted)
+                self.hal.begin(self.muted)
+                # The phone's routes first, also for a Bluetooth device: the HAL starts the
+                # voice call in AoC with a device patch on the downlink; with only the
+                # in-call streams' patches the capture stayed silent (2026-12-05). They go
+                # once the device's are there.
+                self.hal.phone_routes(self.speaker)
+                if self.bluetooth:
+                    try:
+                        self.bt_on()
+                        self.hal.no_phone_routes()
+                    except OSError as e:
+                        log(f"  not through the Bluetooth device: {e}")
+                        self.bt = None
+                        self.bluetooth = False
+                        self.set_profile(False)
+                        self.changed("Bluetooth")
                 self.hal_on = True
                 log("  the call through the audio HAL")
                 return
@@ -403,8 +935,11 @@ class CallAudio:
 
     def stop(self) -> None:
         log("call: audio off")
+        self.bt_off()
         if self.hal_on:
             self.hal.stop()
+        if self.bluetooth:
+            self.set_profile(False)
         self.hal = None
         self.hal_on = False
         self.voice.close()
@@ -412,7 +947,40 @@ class CallAudio:
         self.active = False
         self.speaker = False
         self.muted = False
-        self.changed("Active", "Speaker", "Muted")
+        self.bluetooth = self.bluetoothavailable = False
+        self.card = None
+        self.changed("Active", "Speaker", "Muted", "Bluetooth", "BluetoothAvailable")
+
+    def set_bluetooth(self, on: bool) -> None:
+        """The call to the Bluetooth device, or back to the phone (the earpiece or the
+        speaker, as it was)."""
+        if on == self.bluetooth:
+            return
+        if on:
+            if not self.hal:
+                raise OSError("a Bluetooth device needs the audio HAL")
+            self.card = self.card or bt_card()
+            if not self.card:
+                raise OSError("no Bluetooth device for calls is connected")
+            self.bluetoothavailable = True
+            self.speaker = False
+            self.set_profile(True)
+            if self.hal_on:
+                try:
+                    self.bt_on()  # (the phone's routes go after: see voice_on)
+                except OSError:
+                    self.bt = None
+                    self.set_profile(False)
+                    raise
+                self.hal.no_phone_routes()
+            self.bluetooth = True
+        else:
+            if self.hal_on:
+                self.hal.phone_routes(self.speaker)  # (first: the downlink never without a device)
+                self.bt_off()
+            self.set_profile(False)
+            self.bluetooth = False
+        self.changed("Bluetooth", "BluetoothAvailable", "Speaker")
 
     # --- oFono ------------------------------------------------------------------------
 
@@ -472,7 +1040,10 @@ class CallAudio:
         on = params.unpack()[0]
         try:
             if member == "SetSpeaker":
-                if self.hal_on:
+                if on and self.bluetooth:
+                    self.speaker = True  # (the phone's routes, from the Bluetooth device)
+                    self.set_bluetooth(False)
+                elif self.hal_on and not self.bluetooth:
                     self.hal.set_speaker(on)
                 elif self.active and not self.hal:
                     self.speaker = on
@@ -484,8 +1055,12 @@ class CallAudio:
                     self.hal.set_muted(on)
                 elif self.active and not self.hal:
                     cset("Voice Call Mic Mute", "on" if on else "off")
+                if self.bt:
+                    self.bt.muted = on
                 self.muted = on
                 self.changed("Muted")
+            elif member == "SetBluetooth":
+                self.set_bluetooth(on)
         except OSError as e:
             log(f"  {member}: {e}")
             invocation.return_dbus_error("org.mobarchy.CallAudio.Failed", str(e))
