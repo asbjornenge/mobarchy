@@ -8,6 +8,11 @@ The access point's interface: the device's `[wifi] ap_interface` (device.toml; c
 has a second one, wlan1), else one added beside wlan0 (ap0). On the same channel as wlan0,
 when that is connected (one radio).
 
+Wi-Fi switched off (the shell's switch: rfkill) does not stop the hotspot, as on other
+phones: the radio is let on for it, the Wi-Fi connection kept off (wpa_supplicant told to
+disconnect), and the radio off again with the hotspot. (It failed with "rfkill: WLAN soft
+blocked" when the owner had moved to mobile data, 2026-12-05.)
+
 Run as root (the owner's session through sudoers.d/zz-mobarchy-hotspot):
 
     hotspot status              {on, name, password, clients}
@@ -28,6 +33,7 @@ RUN = Path("/run/mobarchy/hotspot")
 NETWORK = Path("/run/systemd/network/45-mobarchy-hotspot.network")
 UNIT = "mobarchy-hotspot-ap"
 SUBNET = "192.168.44"
+RADIO_LENT = RUN / "radio-lent"  # (Wi-Fi was off: the radio is the hotspot's, to block again)
 
 
 def sh(*cmd: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -113,9 +119,39 @@ def nat(on: bool) -> None:
         Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n")
 
 
+def wlan_rfkill() -> list[Path]:
+    return [d for d in Path("/sys/class/rfkill").iterdir()
+            if (d / "type").read_text().strip() == "wlan"]
+
+
+def radio_for_hotspot() -> None:
+    """Wi-Fi off: the radio on for the hotspot alone (the Wi-Fi connection stays off)."""
+    blocked = [d for d in wlan_rfkill() if (d / "soft").read_text().strip() == "1"]
+    if not blocked:
+        return
+    RUN.mkdir(parents=True, exist_ok=True)
+    RADIO_LENT.write_text("1\n")
+    for d in blocked:
+        (d / "soft").write_text("0\n")
+    # wpa_supplicant would join a known network again: not while Wi-Fi is "off"
+    for _ in range(20):
+        if sh("wpa_cli", "-i", "wlan0", "disconnect").returncode == 0:
+            break
+        subprocess.run(["sleep", "0.25"])
+
+
+def radio_back() -> None:
+    if RADIO_LENT.exists():
+        RADIO_LENT.unlink()
+        sh("wpa_cli", "-i", "wlan0", "reconnect")  # (as it was before: blocked below)
+        for d in wlan_rfkill():
+            (d / "soft").write_text("1\n")
+
+
 def start() -> dict:
     if running():
         return status()
+    radio_for_hotspot()
     s, iface = settings(), interface()
     channel, mode = uplink_channel()
     RUN.mkdir(parents=True, exist_ok=True)
@@ -157,6 +193,7 @@ def stop() -> dict:
     if NETWORK.exists():
         NETWORK.unlink()
         sh("networkctl", "reload")
+    radio_back()
     return status()
 
 

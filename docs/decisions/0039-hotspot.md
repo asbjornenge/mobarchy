@@ -29,6 +29,11 @@ settings.**
 - **The shell:** `Hotspot` runs the helper through sudo (sudoers.d/zz-mobarchy-hotspot, no
   PIN); quick settings has a Hotspot tile (off, on, how many have joined) and a page with
   the switch, the name and password, a QR code to join (qrencode) and who has joined.
+- **Wi-Fi off** (the shell's switch is rfkill, the whole radio) does not stop the hotspot, as on
+  other phones (2026-12-05: it failed, "WLAN soft blocked", after the owner moved to mobile
+  data): the helper lets the radio on for it, keeps the Wi-Fi connection off (wpa_supplicant
+  told to disconnect), and blocks the radio again when the hotspot goes off. Meanwhile the
+  Wi-Fi tile shows Wi-Fi on, not connected.
 
 ## Not done (yet)
 
