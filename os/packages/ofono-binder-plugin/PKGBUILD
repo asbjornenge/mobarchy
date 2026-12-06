@@ -5,7 +5,7 @@
 
 pkgname=ofono-binder-plugin
 pkgver=1.1.41
-pkgrel=1
+pkgrel=2
 pkgdesc="oFono plugin for Android's radio HAL over binder"
 arch=(x86_64 aarch64)
 url='https://github.com/mer-hybris/ofono-binder-plugin'
@@ -14,13 +14,17 @@ depends=(ofono-sailfish libgbinder libgbinder-radio libglibutil libmce-glib glib
 makedepends=(git)
 provides=(libofonobinderpluginext)
 source=("git+$url.git#tag=$pkgver"
-        0001-indication-filter-off-with-the-display.patch)
-sha256sums=('SKIP' 'SKIP')
+        0001-indication-filter-off-with-the-display.patch
+        0002-voicecall-no-phantom-dial.patch)
+sha256sums=('SKIP' 'SKIP' 'SKIP')
 
 # Deep sleep (ADR 0043): no network indications with the display off
 prepare() {
 	cd $pkgname
 	patch -p1 < ../0001-indication-filter-off-with-the-display.patch
+	# An incoming call arriving while a dial was pending completed the dial: the core
+	# made up the outgoing call, which nothing ever ended (2026-12-06, ADR 0031)
+	patch -p1 < ../0002-voicecall-no-phantom-dial.patch
 }
 
 build() {

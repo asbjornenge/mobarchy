@@ -1,0 +1,163 @@
+From: Mobarchy
+Subject: voicecall: an incoming call does not complete a pending dial; calls the
+ core has but the modem does not list are dropped (a phantom outgoing call that
+ no hangup ended, 2026-12-06)
+
+diff --git a/src/binder_voicecall.c b/src/binder_voicecall.c
+index af43bb4..c900bbb 100644
+--- a/src/binder_voicecall.c
++++ b/src/binder_voicecall.c
+@@ -80,7 +80,10 @@ typedef struct binder_voicecall {
+     RadioRequestGroup* network_g;
+     ofono_voicecall_cb_t cb;
+     void* data;
++    gboolean dial_acked;
++    gint64 dial_acked_at; /* (monotonic, us) */
+     GUtilIntArray* local_release_ids;
++    GUtilIntArray* lastcause_ids; /* gone, cause being fetched */
+     GUtilIdleQueue* idleq;
+     GUtilRing* dtmf_queue;
+     GUtilInts* local_hangup_reasons;
+@@ -599,6 +602,7 @@ binder_voicecall_lastcause_cb(
+     struct ofono_voicecall* vc = self->vc;
+     const guint cid = data->cid;
+ 
++    gutil_int_array_remove_all_fast(self->lastcause_ids, cid);
+     if (status != RADIO_TX_STATUS_OK) {
+         DBG_(self, "getLastCallFailCause tx failed");
+     } else if (error != RADIO_ERROR_NONE) {
+@@ -661,6 +665,7 @@ binder_voicecall_set_calls(
+ 
+                 reqdata->self = self;
+                 reqdata->cid = id;
++                gutil_int_array_append(self->lastcause_ids, id);
+                 radio_request_submit(req2);
+                 radio_request_unref(req2);
+             }
+@@ -672,13 +677,20 @@ binder_voicecall_set_calls(
+             /* new call, signal it */
+             if (nc->oc.type == OFONO_CALL_MODE_VOICE) {
+                 ofono_voicecall_notify(vc, &nc->oc);
+-                if (self->cb) {
++                /*
++                 * Only our own (MO) call completes a pending dial. An MT call
++                 * showing up first made the core synthesize an outgoing call
++                 * with an id of its own, which no call list ever removed.
++                 */
++                if (self->cb && nc->oc.direction ==
++                    OFONO_CALL_DIRECTION_MOBILE_ORIGINATED) {
+                     ofono_voicecall_cb_t cb = self->cb;
+                     void* cbdata = self->data;
+                     struct ofono_error err;
+ 
+                     self->cb = NULL;
+                     self->data = NULL;
++                    self->dial_acked = FALSE;
+                     cb(binder_error_ok(&err), cbdata);
+                 }
+             }
+@@ -699,6 +711,26 @@ binder_voicecall_set_calls(
+     self->calls = list;
+ }
+ 
++static
++void
++binder_voicecall_drop_stale_core_calls(
++    BinderVoiceCall* self)
++{
++    guint id;
++
++    /* ofono core call ids are 1..31 (__ofono_modem_callid_next) */
++    for (id = 1; id < 32; id++) {
++        if (ofono_voicecall_find_call(self->vc, id) &&
++            !binder_voicecall_find_call_link_with_id(self, id) &&
++            !gutil_int_array_contains(self->lastcause_ids, id)) {
++            ofono_warn("Dropping call %u unknown to the modem", id);
++            gutil_int_array_remove_all_fast(self->local_release_ids, id);
++            ofono_voicecall_disconnected(self->vc, id,
++                OFONO_DISCONNECT_REASON_ERROR, NULL);
++        }
++    }
++}
++
+ static
+ void
+ binder_voicecall_clcc_poll_cb(
+@@ -748,6 +780,27 @@ binder_voicecall_clcc_poll_cb(
+     /* Merge the ongoing ext calls since IRadio may not report them */
+     binder_voicecall_set_calls(self,
+         binder_voicecall_merge_ext_calls(self, list, TRUE));
++
++    if (status == RADIO_TX_STATUS_OK && error == RADIO_ERROR_NONE) {
++        if (self->cb && self->dial_acked && g_get_monotonic_time() -
++            self->dial_acked_at > 5 * G_USEC_PER_SEC) {
++            /*
++             * The modem took the dial but has listed no call of ours for
++             * seconds since (one already there completed it): it failed
++             */
++            ofono_voicecall_cb_t cb = self->cb;
++            void* cbdata = self->data;
++            struct ofono_error err;
++
++            self->cb = NULL;
++            self->data = NULL;
++            self->dial_acked = FALSE;
++            cb(binder_error_failure(&err), cbdata);
++        }
++        if (!self->cb) {
++            binder_voicecall_drop_stale_core_calls(self);
++        }
++    }
+ }
+ 
+ static
+@@ -992,6 +1045,8 @@ binder_voicecall_dial_cb(
+              * CLCC will update the oFono call list with
+              * proper ids if it's not done yet.
+              */
++            self->dial_acked = TRUE;
++            self->dial_acked_at = g_get_monotonic_time();
+             binder_voicecall_clcc_poll(self);
+         }
+         return;
+@@ -1009,6 +1064,7 @@ binder_voicecall_dial_cb(
+ 
+         self->cb = NULL;
+         self->data = NULL;
++        self->dial_acked = FALSE;
+         cb(binder_error_failure(&err), cbdata);
+     }
+ }
+@@ -1106,6 +1162,7 @@ binder_voicecall_dial(
+     if (radio_request_submit(req)) {
+         self->cb = cb;
+         self->data = data;
++        self->dial_acked = FALSE;
+     } else {
+         struct ofono_error err;
+ 
+@@ -1285,6 +1342,8 @@ binder_voicecall_hangup(
+         /* No requests were submitted */
+         struct ofono_error err;
+ 
++        /* The core may know a call we don't: let the call list settle it */
++        binder_voicecall_clcc_poll(self);
+         cb(binder_error_ok(&err), data);
+     }
+ }
+@@ -2155,6 +2214,7 @@ binder_voicecall_probe(
+     self->local_hangup_reasons = gutil_ints_ref(cfg->local_hangup_reasons);
+     self->remote_hangup_reasons = gutil_ints_ref(cfg->remote_hangup_reasons);
+     self->local_release_ids = gutil_int_array_new();
++    self->lastcause_ids = gutil_int_array_new();
+     self->idleq = gutil_idle_queue_new();
+     self->ims_reg = binder_ims_reg_ref(modem->ims);
+ 
+@@ -2198,6 +2258,7 @@ binder_voicecall_remove(
+     gutil_ints_unref(self->local_hangup_reasons);
+     gutil_ints_unref(self->remote_hangup_reasons);
+     gutil_int_array_free(self->local_release_ids, TRUE);
++    gutil_int_array_free(self->lastcause_ids, TRUE);
+     gutil_idle_queue_free(self->idleq);
+ 
+     if (self->ext) {
