@@ -16,16 +16,44 @@ QtObject {
     readonly property Talk talk: Talk {
         // (what Frigg's live page calls it by, over FriggLive's web channel)
         WebChannel.id: "talk"
-        wake: shell.friggSettings.wake === "always"
-              || shell.friggSettings.wake === "charging" && shell.system.charging
+        wake: (shell.friggSettings.wake === "always"
+               || shell.friggSettings.wake === "charging" && shell.system.charging)
+              && wakeAvailable(Assistant.name)
         locked: shell.lockScreen.shown
+        // (ADR 0060) her name, and live with ElevenLabs only when the owner chose that voice
+        assistantName: Assistant.name
+        assistantLanguage: Assistant.language
+        liveVoice: Assistant.voice === "elevenlabs"
+        // (the agent's tool, over D-Bus)
+        onAssistantAsked: (name, voice, language) => {
+            if (name)
+                Assistant.name = name
+            if (voice === "phone" || voice === "elevenlabs")
+                Assistant.voice = voice
+            if (language === "auto" || /^[a-z]{2}$/.test(language))
+                Assistant.language = language
+        }
         roomSpeaker: {
             const out = shell.volume.outputs.find(o => o.name === shell.volume.output)
             return !!out && out.kind === "bluetooth"
                 && !["headset", "headphone", "hearing-aid"].includes(out.form)
         }
     }
-    readonly property FriggSettings friggSettings: FriggSettings {}
+    readonly property FriggSettings friggSettings: Assistant
+    // Frigg's settings before ADR 0060 (frigg.ini: the wake phrase), and the voice she had (live,
+    // where it was set up), taken over once
+    readonly property Settings oldFriggSettings: Settings {
+        location: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation) + "/mobarchy/frigg.ini"
+        property string wake: ""
+    }
+    function migrateFriggSettings() {
+        if (!Assistant.migrated) {
+            if (oldFriggSettings.wake)
+                Assistant.wake = oldFriggSettings.wake
+            Assistant.voice = talk.liveSetUp ? "elevenlabs" : "phone"
+            Assistant.migrated = true
+        }
+    }
     readonly property FriggLive friggLive: FriggLive { talk: shell.talk }
     // What was said to Frigg is in the chat's conversation: the chat shows it after each
     // answer.
@@ -326,7 +354,7 @@ QtObject {
         target: shell.pinLock
         function onHasPinChanged() { shell.lockAtStart() }
     }
-    Component.onCompleted: lockAtStart()
+    Component.onCompleted: { migrateFriggSettings(); lockAtStart() }
 
     function lock() {
         quick.close()

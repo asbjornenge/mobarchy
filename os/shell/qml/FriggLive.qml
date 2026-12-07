@@ -29,7 +29,7 @@ Item {
                 else
                     permission.deny()
             }
-            onRenderProcessTerminated: live.talk.liveError(qsTr("Frigg's page stopped"))
+            onRenderProcessTerminated: live.talk.liveError(qsTr("%1's page stopped").arg(Assistant.name))
             Component.onCompleted: lifecycleState = WebEngineView.LifecycleState.Active
         }
     }

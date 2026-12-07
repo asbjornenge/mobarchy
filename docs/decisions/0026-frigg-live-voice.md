@@ -176,6 +176,17 @@ echo cancelling does not take away a Bluetooth device's sound. With the sound in
 from a Bluetooth device that is not headphones (the output's form factor: car, speaker), the
 page mutes the microphone while she speaks, and opens it 0.7 s after (the device plays late);
 a tap on her opens it at once (`Talk.liveInterrupt`). Used in the car: not stopped by it.
+Silent, not muted (2026-12-07): the SDK's mute stops the track, and with it stopped and
+started each turn her answers came after ~7 s of "silence" instead of ~1-2 (ElevenLabs' turn
+metrics). The microphone goes through a gain the page sets to 0 or 1 (getUserMedia wrapped).
+
+Louder (2026-12-07): her voice came out at peaks near -7 dBFS, ~8 dB under music, through an
+`<audio>` element whose volume stops at 1. Her stream goes through a compressor and a gain of
+2.2 instead (the element plays silently, as the stream needs it to), routed anew for each new
+stream or track (once only, she was silent from the second conversation on).
+
+A new conversation (+) ends a live one and gives the next none of what was said before: the
+page kept the context it had fetched ahead, and "remember Albin" was remembered across +.
 
 ## Consequences
 

@@ -35,15 +35,16 @@ Item {
     readonly property color tint: talk.state === "speaking" ? Theme.green
                                 : talk.state === "thinking" ? Theme.magenta : Theme.accent
 
-    // "Hei Frigg": always · while charging · off
+    // the wake phrase ("Hei Frigg"): always · while charging · off; none for a name with no
+    // model for its phrase (ADR 0060)
     Row {
         id: wakeRow
-        visible: !stage.locked && !stage.talk.enrolling && !stage.small
+        visible: !stage.locked && !stage.talk.enrolling && !stage.small && stage.talk.wakeAvailable(Assistant.name)
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: stage.topInset }
         spacing: 6
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("“Hei Frigg”")
+            text: "“" + Assistant.wakePhrase() + "”"
             color: Theme.muted
             rightPadding: 6
             font { family: Theme.font; pixelSize: 14 }
@@ -77,7 +78,7 @@ Item {
 
     // Voice Match: learn the owner's voice
     Rectangle {
-        visible: wakeRow.visible
+        visible: !stage.locked && !stage.talk.enrolling && !stage.small
         anchors { horizontalCenter: parent.horizontalCenter; top: wakeRow.bottom; topMargin: 14 }
         width: learn.implicitWidth + 28
         height: 34
@@ -242,7 +243,7 @@ Item {
             height: 44
             Text {
                 anchors { left: parent.left; verticalCenter: parent.verticalCenter }
-                text: "Frigg"
+                text: Assistant.name
                 color: stage.tint
                 font { family: Theme.font; pixelSize: 16; bold: true; letterSpacing: 2 }
             }

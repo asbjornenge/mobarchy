@@ -1,5 +1,7 @@
 #include "talk.h"
 
+#include <QRegularExpression>
+
 #include "agent.h"
 
 #include <QDBusConnection>
@@ -16,6 +18,7 @@
 Talk::Talk(QObject *parent)
     : QObject(parent)
 {
+    m_born.start();
     // its messages (e.g. each turn's timing) to the shell's log, the journal
     m_proc.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     connect(&m_proc, &QProcess::readyReadStandardOutput, this, &Talk::readEvents);
@@ -81,9 +84,9 @@ Talk::Talk(QObject *parent)
     });
     connect(&m_proc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
         if (e == QProcess::FailedToStart)
-            m_error = tr("Frigg could not start (%1)").arg(m_proc.errorString());
+            m_error = tr("%1 could not start (%2)").arg(m_name, m_proc.errorString());
         else if (e == QProcess::Crashed && !m_stopping)
-            m_error = tr("Frigg stopped unexpectedly");
+            m_error = tr("%1 stopped unexpectedly").arg(m_name);
         else
             return;     // (ended as told, or a write to one that was ending)
         emit textChanged();
@@ -123,9 +126,63 @@ void Talk::start()
     launch();
 }
 
-bool Talk::liveReady() const
+bool Talk::wakeAvailable(const QString &name) const
+{
+    QString slug = name.toLower();
+    slug.replace(QRegularExpression(QStringLiteral("[^a-z0-9]+")), QStringLiteral("_"));
+    while (slug.startsWith(QLatin1Char('_')))
+        slug.remove(0, 1);
+    while (slug.endsWith(QLatin1Char('_')))
+        slug.chop(1);
+    const QString file = QStringLiteral("hei_%1.onnx").arg(slug);
+    return QFile::exists(QStringLiteral("/usr/share/mobarchy/models/") + file)
+        || QFile::exists(QDir::homePath() + QStringLiteral("/.local/share/mobarchy/models/") + file);
+}
+
+void Talk::setAssistantName(const QString &name)
+{
+    if (name == m_name)
+        return;
+    m_name = name;
+    emit liveChanged();
+    liveSetupAgain();
+}
+
+void Talk::setAssistantLanguage(const QString &language)
+{
+    if (language == m_language)
+        return;
+    m_language = language;
+    emit liveChanged();
+    liveSetupAgain();
+}
+
+// The live agent at ElevenLabs has the name and the language in its instructions: set up anew
+// (`live setup`) when the owner changes them (a while after: a few changes are one)
+void Talk::liveSetupAgain()
+{
+    // (not the settings as they are read at the start: those are what it was set up with)
+    if (!liveSetUp() || m_born.elapsed() < 5000)
+        return;
+    if (!m_resetup) {
+        m_resetup = new QTimer(this);
+        m_resetup->setSingleShot(true);
+        m_resetup->setInterval(3000);
+        connect(m_resetup, &QTimer::timeout, this, [] {
+            QProcess::startDetached(Agent::program(), {QStringLiteral("live"), QStringLiteral("setup")});
+        });
+    }
+    m_resetup->start();
+}
+
+bool Talk::liveSetUp() const
 {
     return QFile::exists(QDir::homePath() + QStringLiteral("/.config/mobarchy/frigg-elevenlabs.json"));
+}
+
+bool Talk::liveReady() const
+{
+    return m_liveVoice && liveSetUp();
 }
 
 void Talk::startLive()
@@ -149,15 +206,20 @@ void Talk::startLive()
         send("stop");
     }
     m_liveOn = true;
-    // what was said lately, for her (the warm agent answers at once)
-    toServe(QJsonObject{{QStringLiteral("context"), true}});
+    // what was said lately, for her (the warm agent answers at once); none after the owner
+    // started a new conversation (it is empty, but the warm agent could still be reading the
+    // old one: what was said in it came back, 2026-12-07)
+    if (m_freshConversation)
+        m_freshConversation = false;
+    else
+        toServe(QJsonObject{{QStringLiteral("context"), true}});
     if (!m_liveStart) {
         m_liveStart = new QTimer(this);
         m_liveStart->setSingleShot(true);
         m_liveStart->setInterval(20000);
         connect(m_liveStart, &QTimer::timeout, this, [this] {
             if (m_liveOn && m_state == QLatin1String("starting")) {
-                m_error = tr("Frigg could not connect");
+                m_error = tr("%1 could not connect").arg(m_name);
                 emit textChanged();
                 endLive();
             }
@@ -170,10 +232,21 @@ void Talk::startLive()
     emit activeChanged();
 }
 
-void Talk::endLive()
+void Talk::newConversation()
+{
+    m_freshConversation = true;
+    if (m_liveOn)
+        endLive(true);
+    // (the page keeps the last context it was given, for the next conversation's start)
+    emit liveContext(QString());
+}
+
+void Talk::endLive(bool byOwner)
 {
     if (!m_liveOn)
         return;
+    // (never connected, and not stopped by the owner: the live voice failed to start)
+    const bool failed = !byOwner && m_state == QLatin1String("starting");
     m_liveOn = false;
     m_liveFirst.clear();
     if (m_liveStart)
@@ -184,6 +257,13 @@ void Talk::endLive()
     emit textChanged();
     emit liveChanged();
     emit activeChanged();
+    if (failed) {
+        // (ADR 0060) the phone's own voice instead: she is there without ElevenLabs too
+        start();
+        m_error = tr("%1's live voice did not connect: the phone's own voice instead").arg(m_name);
+        emit textChanged();
+        return;
+    }
     if (m_wake && m_proc.state() == QProcess::NotRunning)
         launch();
 }
@@ -279,7 +359,7 @@ void Talk::fetchLiveToken()
         reply->deleteLater();
         const QString token = QJsonDocument::fromJson(reply->readAll()).object().value(QStringLiteral("token")).toString();
         emit liveToken(token, token.isEmpty()
-                                  ? tr("Frigg can't reach ElevenLabs: is there a network? (%1)").arg(reply->errorString())
+                                  ? tr("%1 can't reach ElevenLabs: is there a network? (%2)").arg(m_name).arg(reply->errorString())
                                   : QString());
     });
 }
@@ -342,12 +422,17 @@ void Talk::readServe()
     }
 }
 
+void Talk::SetAssistant(const QString &name, const QString &voice, const QString &language)
+{
+    emit assistantAsked(name.trimmed().left(40), voice, language.trimmed().toLower());
+}
+
 bool Talk::Say(const QString &text)
 {
     if (!liveReady() || text.trimmed().isEmpty())
         return false;
     if (m_liveOn)
-        endLive();
+        endLive(true);
     m_liveFirst = text.trimmed();
     startLive();
     return m_liveOn;
@@ -371,7 +456,7 @@ void Talk::enroll()
 {
     // (learning the voice is her own engine's: a live conversation ends first, or both talk)
     if (m_liveOn)
-        endLive();
+        endLive(true);
     m_heard.clear();
     m_said.clear();
     m_doing.clear();
@@ -409,7 +494,7 @@ void Talk::stop()
 {
     m_startNext = false;
     if (m_liveOn) {
-        endLive();
+        endLive(true);
         return;
     }
     if (!active())
@@ -432,7 +517,7 @@ void Talk::stop()
 void Talk::pause()
 {
     if (m_liveOn) {     // (to text: a live conversation ends; back to live starts another)
-        endLive();
+        endLive(true);
         return;
     }
     if (active() && talking())

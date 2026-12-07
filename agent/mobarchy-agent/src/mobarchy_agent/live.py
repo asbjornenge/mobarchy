@@ -22,11 +22,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import assistant
 from .config import Config
 
 API = "https://api.elevenlabs.io"
 STATE = Path.home() / ".config/mobarchy/frigg-elevenlabs.json"
-NAME = "Frigg (Mobarchy)"
 TOOL = "phone"
 LLM = "claude-sonnet-5-5"
 TURN_TIMEOUT_S = 300
@@ -36,16 +36,26 @@ CONTEXT_TURNS = 12      # of the chat's conversation, given to her as a conversa
 CONTEXT_CHARS = 300
 TTS_MODEL = "eleven_flash_v2_5"
 
+# Her instructions: the assistant's name and language are the owner's (assistant.ini)
 PROMPT = (
-    "Du er Frigg, stemmen til eierens telefon. Du snakker med eieren i sanntid: svar kort og "
-    "muntlig, som en person i en samtale, uten lister eller markdown. Snakk norsk (bokmål) med "
-    "mindre eieren snakker et annet språk. For alt som trenger telefonen, eierens data eller nettet, "
-    "bruk verktøyet phone, og si først en kort setning om hva du gjør. Mens telefonen jobber, kan du "
-    "fortsette å prate med eieren; svaret kommer inn i samtalen når det er klart, og da forteller du det "
-    "kort. Når eieren er stille eller venter på noe, er du også stille: ikke spør om eieren er der, og ikke "
-    "si at du er her. Når eieren sier at hen er ferdig (ha det, takk, det var alt), avslutter du samtalen. "
-    "Ikke dikt opp ting du ikke vet."
+    "You are {name}, the voice of the owner's phone. You talk with the owner in real time: answer "
+    "briefly and in speech, as a person in a conversation, with no lists or markdown. Speak "
+    "{language} unless the owner speaks another language. For anything that needs the phone, the "
+    "owner's data or the web, use the tool phone, and first say in one short sentence what you are "
+    "doing. While the phone works you may go on talking with the owner; its answer comes into the "
+    "conversation when it is ready, and then you tell it briefly. When the owner is quiet or waiting "
+    "for something, you are quiet too: don't ask whether the owner is there, and don't say you are "
+    "here. When the owner says they are done (bye, thanks, that's all), end the conversation. Don't "
+    "make up what you don't know."
 )
+
+
+def applied() -> dict:
+    """What the agent at ElevenLabs was set up with: the assistant's name and language."""
+    a = assistant.load()
+    language = os.environ.get("MOBARCHY_TALK_LANGUAGE") or a.language
+    return {"name": a.name, "language": language}
+
 
 TOOL_DESCRIPTION = (
     "Ask the phone's own assistant, which can act on the phone and knows the owner's data: messages, "
@@ -82,7 +92,7 @@ def _api(method: str, path: str, body: dict | None = None, tries: int = 3) -> di
             raise LiveError(f"ElevenLabs {method} {path.split('?')[0]}: {e.code} {e.read()[:300].decode(errors='replace')}")
         except (urllib.error.URLError, TimeoutError):
             if attempt == tries - 1:
-                raise LiveError("Frigg can't reach ElevenLabs: is there a network?")
+                raise LiveError("can't reach ElevenLabs: is there a network?")
             time.sleep(1)
     raise AssertionError("unreachable")
 
@@ -107,9 +117,11 @@ def tool_config() -> dict:
 
 def agent_config(tool_id: str) -> dict:
     Config.load()
-    return {"name": NAME, "conversation_config": {
-        "agent": {"first_message": "", "language": os.environ.get("MOBARCHY_TALK_LANGUAGE", "no") or "no",
-                  "prompt": {"prompt": PROMPT, "llm": LLM, "temperature": 0.4, "tool_ids": [tool_id],
+    a = applied()
+    language = assistant.Assistant(language_setting=a["language"]).language_name
+    return {"name": f"{a['name']} (Mobarchy)", "conversation_config": {
+        "agent": {"first_message": "", "language": a["language"],
+                  "prompt": {"prompt": PROMPT.format(name=a["name"], language=language), "llm": LLM, "temperature": 0.4, "tool_ids": [tool_id],
                              # she may keep quiet (a turn without words), and end the
                              # conversation herself when the owner is done
                              "built_in_tools": {
@@ -143,6 +155,7 @@ def setup() -> dict:
         _api("PATCH", f"/v1/convai/agents/{s['agent_id']}", agent_config(s["tool_id"]))
     else:
         s["agent_id"] = _api("POST", "/v1/convai/agents/create", agent_config(s["tool_id"]))["agent_id"]
+    s["applied"] = applied()
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(s))
     STATE.chmod(0o600)
@@ -150,9 +163,13 @@ def setup() -> dict:
 
 
 def token() -> str:
-    agent = state().get("agent_id")
+    s = state()
+    agent = s.get("agent_id")
     if not agent:
-        raise LiveError("no Frigg agent yet: mobarchy-agent live setup")
+        raise LiveError("no live agent yet: mobarchy-agent live setup")
+    # the owner renamed the assistant or changed its language: the agent is set up anew first
+    if s.get("applied") != applied():
+        setup()
     got = _api("GET", f"/v1/convai/conversation/token?agent_id={agent}").get("token")
     if not got:
         raise LiveError("ElevenLabs gave no token")
@@ -161,7 +178,7 @@ def token() -> str:
 
 # --- the phone's agent, kept warm for a live conversation --------------------------------
 
-WARMUP = ("(You are now also the phone's agent for Frigg's live voice conversations: the owner's requests "
+WARMUP = ("(You are now also the phone's agent for the assistant's live voice conversations: the owner's requests "
           "come from them, "
           "spoken, through her, and your answers are read aloud: keep them short. The owner watches the "
           "screen while you work: where you can, do things in the apps on the screen (launch the app, tap, "
@@ -277,7 +294,7 @@ async def serve() -> int:
                 busy.release()
                 _out(id=rid, kind="answer", text=f"The phone's agent did not start: {e}")
                 continue
-            conv.add("tool", f"Frigg asked the phone: {text}", "frigg")
+            conv.add("tool", f"{assistant.load().name} asked the phone: {text}", "frigg")
             conv.save()
             prompt = conv.bridged_prompt("claude", text)
             answer: list[str] = []

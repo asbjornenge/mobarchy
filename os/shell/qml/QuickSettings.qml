@@ -738,6 +738,84 @@ Sheet {
                         color: Theme.muted
                         font { family: Theme.font; pixelSize: 12 }
                     }
+
+                    // the assistant (ADR 0060): its voice and language; its name is said to it
+                    component Choices: Flow {
+                        id: choices
+                        property var options: []      // [{v, t}]
+                        property var value
+                        signal chosen(var v)
+                        width: parent.width
+                        spacing: 8
+                        Repeater {
+                            model: choices.options
+                            delegate: Rectangle {
+                                id: option
+                                required property var modelData
+                                readonly property bool on: choices.value === modelData.v
+                                width: optionText.implicitWidth + 32
+                                height: 40
+                                radius: 20
+                                color: on ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.16)
+                                     : optionTap.pressed ? Theme.line : Theme.panel
+                                border.color: on ? Theme.accent : Theme.line
+                                Text {
+                                    id: optionText
+                                    anchors.centerIn: parent
+                                    text: option.modelData.t
+                                    color: option.on ? Theme.accent : Theme.fg
+                                    font { family: Theme.font; pixelSize: 14 }
+                                }
+                                MouseArea {
+                                    id: optionTap
+                                    anchors.fill: parent
+                                    onClicked: { quick.haptics.click(); choices.chosen(option.modelData.v) }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        topPadding: 10
+                        text: qsTr("Assistant: %1").arg(Assistant.name)
+                        color: Theme.muted
+                        font { family: Theme.font; pixelSize: 13 }
+                    }
+                    Text {
+                        width: parent.width
+                        text: qsTr("To give it another name, tell it (\u201ccall yourself Saga\u201d).")
+                        wrapMode: Text.Wrap
+                        color: Theme.muted
+                        font { family: Theme.font; pixelSize: 12 }
+                    }
+                    Text {
+                        text: qsTr("Voice")
+                        color: Theme.muted
+                        font { family: Theme.font; pixelSize: 13 }
+                    }
+                    Choices {
+                        options: [{v: "phone", t: qsTr("On the phone")}, {v: "elevenlabs", t: qsTr("ElevenLabs live")}]
+                        value: Assistant.voice
+                        onChosen: (v) => Assistant.voice = v
+                    }
+                    Text {
+                        width: parent.width
+                        visible: Assistant.voice === "elevenlabs"
+                        text: qsTr("Needs an ElevenLabs key (ELEVENLABS_API_KEY in agent.env) and the agent set up (mobarchy-agent live setup); without them, the phone's own voice.")
+                        wrapMode: Text.Wrap
+                        color: Theme.muted
+                        font { family: Theme.font; pixelSize: 12 }
+                    }
+                    Text {
+                        text: qsTr("Language")
+                        color: Theme.muted
+                        font { family: Theme.font; pixelSize: 13 }
+                    }
+                    Choices {
+                        options: [{v: "auto", t: qsTr("The phone's")}, {v: "no", t: "Norsk"}, {v: "en", t: "English"},
+                                  {v: "sv", t: "Svenska"}, {v: "da", t: "Dansk"}, {v: "de", t: "Deutsch"}]
+                        value: Assistant.language
+                        onChosen: (v) => Assistant.language = v
+                    }
                 }
             }
 

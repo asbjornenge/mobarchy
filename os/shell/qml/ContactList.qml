@@ -60,7 +60,7 @@ Item {
         visible: list.book.all.length === 0
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
-        text: qsTr("No contacts yet. Sign in to an account (Accounts), or ask Frigg to add someone.")
+        text: qsTr("No contacts yet. Sign in to an account (Accounts), or ask %1 to add someone.").arg(Assistant.name)
         color: Theme.muted
         font { family: Theme.font; pixelSize: 15 }
     }

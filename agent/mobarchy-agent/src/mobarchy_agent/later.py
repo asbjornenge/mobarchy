@@ -23,6 +23,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import assistant
 from .agents import WORKDIR
 
 STORE = WORKDIR / "later.json"
@@ -132,7 +133,7 @@ def notify(summary: str, body: str) -> None:
         return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
                     "--object-path", "/org/freedesktop/Notifications",
-                    "--method", "org.freedesktop.Notifications.Notify", "Frigg", "uint32 0", "org.mobarchy.Shell",
+                    "--method", "org.freedesktop.Notifications.Notify", assistant.load().name, "uint32 0", "org.mobarchy.Shell",
                     gv(summary), gv(body[:600]), "[]", "{'desktop-entry': <'org.mobarchy.Shell'>}", "int32 -1"],
                    capture_output=True, timeout=10)
 

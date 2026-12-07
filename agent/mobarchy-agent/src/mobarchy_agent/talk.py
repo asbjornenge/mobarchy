@@ -32,7 +32,7 @@ import wave
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
-from . import agents, scribe, voice
+from . import agents, assistant, scribe, voice
 from .config import Config
 from .runtime import SYSTEM_PROMPT
 
@@ -63,7 +63,7 @@ FAMILY = {"nb": "no", "nn": "no"}
 DEFAULT_LANGUAGE = "en"
 
 VOICE_PROMPT = """
-You are Frigg, the voice of this phone. This is a spoken conversation: what you write is \
+You are {name}, the voice of this phone. This is a spoken conversation: what you write is \
 read aloud. Answer in the language the owner speaks, in short plain sentences, as you would \
 talk: no markdown, no lists, no emoji, no URLs read out. Keep answers brief unless asked for \
 more, and ask back when something is unclear. You still have all your tools. Before you use \
@@ -74,7 +74,7 @@ locked and the owner has to unlock it, ask them to unlock it (fingerprint or PIN
 again when they say so."""
 
 GUEST_PROMPT = """
-You are Frigg, the voice of this phone, and the phone is locked: you don't know who is \
+You are {name}, the voice of this phone, and the phone is locked: you don't know who is \
 speaking, and it isn't recognised as the owner's voice. You can answer general questions, \
 search the web, tell the time, the battery, and play, pause or skip music. You know nothing \
 of the owner's mail, calendar, messages, files or earlier conversations, and you can't \
@@ -101,6 +101,11 @@ def phone_locked() -> bool:
     screen keeps no one out, and Frigg treats the speaker as the owner."""
     runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
     return Path(runtime, "mobarchy", "locked").exists()
+
+
+def wake_model() -> str:
+    """The wake phrase's model (the assistant's name's)."""
+    return assistant.load().wake_model
 
 
 def model_path(name: str) -> Path:
@@ -337,12 +342,11 @@ def write_wav(path: Path, pcm: bytes) -> None:
 
 
 def talk_language() -> str:
-    """The language spoken to Frigg on the phone: MOBARCHY_TALK_LANGUAGE (a code, or "auto"),
-    else the system's (LANG), else English."""
+    """The language spoken to the assistant on the phone: MOBARCHY_TALK_LANGUAGE (a code, or
+    "auto"), else the owner's setting (assistant.ini), else the system's (LANG), else English."""
     if os.environ.get("MOBARCHY_TALK_LANGUAGE"):
         return os.environ["MOBARCHY_TALK_LANGUAGE"]
-    code = os.environ.get("LANG", "").split("_")[0].split(".")[0].lower()
-    return code if re.fullmatch(r"[a-z]{2}", code) else "en"
+    return assistant.load().language
 
 
 def transcribe(pcm: bytes) -> tuple[str, str]:
@@ -1054,7 +1058,7 @@ class Enrollment:
         # (against the owner's other sentences, and Frigg's own chime)
         verifier = wake.Verifier.train(wake.owner_windows(self.wake, wakes),
                                        wake.other_windows(self.wake, [*others, CHIME, CHIME + CHIME]))
-        WAKE_PROFILE.write_text(json.dumps({"model": WAKE_MODEL, "clips": len(wakes), **verifier.to_json()}))
+        WAKE_PROFILE.write_text(json.dumps({"model": wake_model(), "clips": len(wakes), **verifier.to_json()}))
         WAKE_PROFILE.chmod(0o600)
 
 
@@ -1080,7 +1084,7 @@ async def main(config: Config | None = None, wake: bool = False, enroll: bool = 
             emit("error", text=f"could not download the speech models: {e}")
             return 1
     config = agents.replace(config, mcp_url=agents.task_url(config.mcp_url))
-    cmd = await agents.claude_command(exe, config, SYSTEM_PROMPT + VOICE_PROMPT)
+    cmd = await agents.claude_command(exe, config, SYSTEM_PROMPT + VOICE_PROMPT.format(name=assistant.load().name))
     # A quick model for a spoken conversation: on comet, Sonnet's first words come in ~1-3 s,
     # the default's in 5-7. The owner's choice (the chat's model menu, agents.State), or
     # MOBARCHY_TALK_MODEL ("" for Claude Code's default).
@@ -1096,29 +1100,29 @@ async def main(config: Config | None = None, wake: bool = False, enroll: bool = 
             emit("error", text="the Voice Match model is missing")
             return 1
         detector = None
-        if model_path(WAKE_MODEL).exists():
+        if model_path(wake_model()).exists():
             from .wake import WakeWord
-            detector = WakeWord(model_path(WAKE_MODEL), model_path(WAKE_FEATURES[0]).parent)
+            detector = WakeWord(model_path(wake_model()), model_path(WAKE_FEATURES[0]).parent)
         await Enrollment(voice, language, wake=detector).run()
         return 0
-    guest_cmd, guest_env, guest_cwd = agents.claude_guest(exe, config, SYSTEM_PROMPT + GUEST_PROMPT)
+    guest_cmd, guest_env, guest_cwd = agents.claude_guest(exe, config, SYSTEM_PROMPT + GUEST_PROMPT.format(name=assistant.load().name))
     if model:
         guest_cmd += ["--model", model]
     detector = None
     if wake:
         from .wake import WakeWord
-        if not model_path(WAKE_MODEL).exists():
-            emit("error", text=f"the wake phrase's model ({WAKE_MODEL}) is missing")
+        if not model_path(wake_model()).exists():
+            emit("error", text=f"the wake phrase's model ({wake_model()}) is missing")
             return 1
         verifier = None
         try:
             data = json.loads(WAKE_PROFILE.read_text())
-            if data.get("model") == WAKE_MODEL:
+            if data.get("model") == wake_model():
                 from .wake import Verifier
                 verifier = Verifier.from_json(data)
         except (OSError, ValueError, KeyError):
             pass
-        detector = WakeWord(model_path(WAKE_MODEL), model_path(WAKE_FEATURES[0]).parent, verifier)
+        detector = WakeWord(model_path(wake_model()), model_path(WAKE_FEATURES[0]).parent, verifier)
     await Talk(ClaudeSession(cmd), wake=detector, guest=ClaudeSession(guest_cmd, guest_env, guest_cwd),
                voice=voice if voice and voice.owner is not None else None).run()
     return 0
@@ -1129,9 +1133,9 @@ async def main(config: Config | None = None, wake: bool = False, enroll: bool = 
 VOICE_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 VAD_URL = "https://github.com/snakers4/silero-vad/raw/master/src/silero_vad/data/silero_vad.onnx"
 QUALITY = ("medium", "high", "low", "x_low")
-# The wake phrase: openWakeWord's feature models, and our classifier for "Hei Frigg"
+# The wake phrase: openWakeWord's feature models, and our classifier for the phrase ("Hei Frigg":
+# hei_frigg.onnx; another name's, hei_<name>.onnx, trained with agent/wakeword)
 # (agent/wakeword trains it)
-WAKE_MODEL = "hei_frigg.onnx"
 WAKE_FEATURES = ("melspectrogram.onnx", "embedding_model.onnx")
 WAKE_URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1"
 

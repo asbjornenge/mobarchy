@@ -142,7 +142,7 @@ Window {
 
             Help {
                 visible: accounts.accounts.length === 0
-                text: qsTr("Add your Google, iCloud and Nextcloud accounts to have their contacts on the phone: in Phone, in Messages and for Frigg. Nothing on the accounts is changed.")
+                text: qsTr("Add your Google, iCloud and Nextcloud accounts to have their contacts on the phone: in Phone, in Messages and for %1. Nothing on the accounts is changed.").arg(Assistant.name)
             }
 
             Repeater {

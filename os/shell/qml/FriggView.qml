@@ -264,6 +264,9 @@ Item {
     function newConversation() {
         browsing = false
         feed.clear()
+        // a live conversation goes on with what was said in it (ElevenLabs' session): it ends,
+        // so the new one starts afresh ("remember Albin" was remembered across +, 2026-12-07)
+        talk.newConversation()
         agent.newConversation()
     }
 
@@ -708,7 +711,7 @@ Item {
         Repeater {
             model: view.chosen && view.agent.active === "claude" && view.agent.modelChoices.length > 0
                    ? [{which: "chat", label: qsTr("Model"), choices: [{id: "default", name: qsTr("Default")}].concat(view.agent.modelChoices)},
-                      {which: "frigg", label: qsTr("Frigg"), choices: view.agent.modelChoices}]
+                      {which: "frigg", label: Assistant.name, choices: view.agent.modelChoices}]
                    : []
             delegate: Column {
                 id: modelRow

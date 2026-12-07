@@ -9,6 +9,7 @@
 // asks the phone's agent through it (askPhone; phoneAnswered).
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QJsonObject>
@@ -58,6 +59,13 @@ class Talk : public QObject
     // microphone hears her there and the browser's echo cancelling does not take it away, so
     // the live page mutes it while she speaks (she is stopped with a tap then)
     Q_PROPERTY(bool roomSpeaker MEMBER m_roomSpeaker NOTIFY liveChanged)
+    // the assistant's name (ADR 0060: the owner's; in what she says here), and whether the
+    // owner chose her live voice (ElevenLabs): live only then, and only when set up
+    Q_PROPERTY(QString assistantName READ assistantName WRITE setAssistantName NOTIFY liveChanged)
+    // (its language: "auto" or a code; a change, as a new name, sets the live agent up anew)
+    Q_PROPERTY(QString assistantLanguage READ assistantLanguage WRITE setAssistantLanguage NOTIFY liveChanged)
+    Q_PROPERTY(bool liveVoice MEMBER m_liveVoice NOTIFY liveChanged)
+    Q_PROPERTY(bool liveSetUp READ liveSetUp CONSTANT)
 
 public:
     explicit Talk(QObject *parent = nullptr);
@@ -82,6 +90,11 @@ public:
     int enrollIndex() const { return m_enrollIndex; }
     int enrollCount() const { return m_enrollCount; }
     bool liveReady() const;
+    bool liveSetUp() const;
+    QString assistantName() const { return m_name; }
+    void setAssistantName(const QString &name);
+    QString assistantLanguage() const { return m_language; }
+    void setAssistantLanguage(const QString &language);
     bool liveOn() const { return m_liveOn; }
     QString liveFirstMessage() const { return m_liveFirst; }
     bool locked() const { return m_locked; }
@@ -90,9 +103,18 @@ public:
     Q_INVOKABLE void start();
     // start one live, if an agent is set up (else as start())
     Q_INVOKABLE void startLive();
+    // the owner started a new conversation: a live one ends, and the next starts with nothing
+    // of what was said before
+    Q_INVOKABLE void newConversation();
+    // (ADR 0060) a wake phrase for this name can be listened for: its model is there
+    // (hei_<name>.onnx, as mobarchy_agent.assistant names it)
+    Q_INVOKABLE bool wakeAvailable(const QString &name) const;
     // (D-Bus, org.mobarchy.Frigg Say: a reminder's answer, ADR 0026) Frigg wakes and says it,
     // and the conversation goes on; false if she can't (no live agent, a call)
     Q_SCRIPTABLE Q_INVOKABLE bool Say(const QString &text);
+    // (D-Bus, org.mobarchy.Frigg SetAssistant, ADR 0060: the agent's tool) the assistant's
+    // name, voice ("phone" | "elevenlabs") and language ("auto" or a code); "" leaves one as it is
+    Q_SCRIPTABLE Q_INVOKABLE void SetAssistant(const QString &name, const QString &voice, const QString &language);
     // From the live page: what it is at, what was heard and said, and that it ended.
     Q_INVOKABLE void liveState(const QString &state);
     Q_INVOKABLE void liveHeard(const QString &text);
@@ -131,6 +153,8 @@ signals:
     void liveContext(const QString &text);
     // a tap on her while she speaks live: the page opens the microphone for the owner
     void liveInterrupt();
+    // SetAssistant's: the shell's settings take it (Assistant)
+    void assistantAsked(const QString &name, const QString &voice, const QString &language);
 
 private:
     void readEvents();
@@ -155,6 +179,13 @@ private:
     bool m_liveOn = false;
     bool m_locked = false;
     bool m_roomSpeaker = false;
+    bool m_liveVoice = false;
+    bool m_freshConversation = false;
+    QString m_name = QStringLiteral("Frigg");
+    QString m_language = QStringLiteral("auto");
+    QTimer *m_resetup = nullptr;
+    QElapsedTimer m_born;
+    void liveSetupAgain();
     QString m_liveFirst;
     // The phone's agent, kept warm for the live conversation (`mobarchy-agent live serve`):
     // the "phone" tool's requests go to it.
@@ -166,5 +197,5 @@ private:
     void readServe();
     void toServe(const QJsonObject &message);
     QTimer *m_liveStart = nullptr;   // a live start that never got going ends, said so
-    void endLive();
+    void endLive(bool byOwner = false);
 };

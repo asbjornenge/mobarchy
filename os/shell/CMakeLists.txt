@@ -26,6 +26,7 @@ target_link_libraries(core PUBLIC Qt6::Core PkgConfig::CRYPTO)
 
 qt_add_executable(mobarchy-shell src/main.cpp)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Assistant.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(mobarchy-shell
     URI Mobarchy.Shell
     VERSION 1.0
@@ -144,6 +145,7 @@ qt_add_qml_module(mobarchy-shell
         qml/FriggLive.qml
         qml/AppSwitcher.qml
         qml/FriggSettings.qml
+        qml/Assistant.qml
         qml/Home.qml
         qml/HomeBoard.qml
         qml/CalendarCard.qml

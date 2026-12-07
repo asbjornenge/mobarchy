@@ -11,7 +11,7 @@
     mobarchy-agent transcribe FILE.wav [--json] [--language no]   speech to text, on the phone
     mobarchy-agent setup voice              download the speech model
     mobarchy-agent talk [--wake]            Frigg: a live voice conversation (ADR 0026), JSON events;
-                                            --wake: waits for "Hei Frigg" between conversations;
+                                            --wake: waits for the wake phrase between conversations;
                                             --enroll: learns the owner's voice (Voice Match)
     mobarchy-agent setup talk               download its voice models (VAD, Piper voices)
 
@@ -196,11 +196,12 @@ def cmd_task(argv: list[str]) -> int:
 def cmd_transcribe(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="mobarchy-agent transcribe")
     p.add_argument("file")
-    p.add_argument("--language", default="no")
+    p.add_argument("--language", default=None, help="a code (default: the assistant's language)")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
+    from . import assistant
     try:
-        text = voice.transcribe(Path(args.file), args.language)
+        text = voice.transcribe(Path(args.file), args.language or assistant.load().language)
     except (RuntimeError, OSError, EOFError, wave.Error) as e:
         print(json.dumps({"error": str(e)}) if args.json else f"✗ {e}", flush=True)
         return 1
@@ -211,7 +212,7 @@ def cmd_transcribe(argv: list[str]) -> int:
 def cmd_talk(argv: list[str]) -> int:
     from . import talk
     p = argparse.ArgumentParser(prog="mobarchy-agent talk")
-    p.add_argument("--wake", action="store_true", help='wait for "Hei Frigg" between conversations')
+    p.add_argument("--wake", action="store_true", help='wait for the wake phrase ("Hei <name>") between conversations')
     p.add_argument("--enroll", action="store_true", help="learn the owner's voice (Voice Match)")
     args = p.parse_args(argv)
     return asyncio.run(talk.main(wake=args.wake, enroll=args.enroll))

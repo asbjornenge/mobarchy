@@ -17,11 +17,14 @@ import json
 import os
 import urllib.parse
 
+from . import assistant
+
 URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
 MODEL = "scribe_v2_realtime"
 RATE = 16000
-# Names it would not know, so it doesn't make other words of them
-KEYTERMS = ("Frigg", "Mobarchy", "Bifrost", "Hei Frigg")
+# Names it would not know, so it doesn't make other words of them (and the assistant's own, and
+# its wake phrase: assistant.ini)
+KEYTERMS = ("Mobarchy", "Bifrost")
 
 
 class ScribeError(Exception):
@@ -30,7 +33,8 @@ class ScribeError(Exception):
 
 def keyterms() -> list[str]:
     extra = [k.strip() for k in os.environ.get("MOBARCHY_TALK_KEYTERMS", "").split(",") if k.strip()]
-    return list(dict.fromkeys([*KEYTERMS, *extra]))[:50]
+    a = assistant.load()
+    return list(dict.fromkeys([a.name, a.wake_phrase, *KEYTERMS, *extra]))[:50]
 
 
 def url(language: str) -> str:

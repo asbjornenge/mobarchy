@@ -13,14 +13,86 @@ const pending = {}      // the phone tool's calls waiting for their answer, by i
 let nextId = 0
 // Sound in the room from a Bluetooth device (Talk.roomSpeaker: a car, a speaker): the
 // microphone hears her from it, the echo cancelling does not take it away, and her own words
-// came back as the owner's and stopped her (2026-12-05). Muted while she speaks then, open a
+// came back as the owner's and stopped her (2026-12-05). Silent while she speaks then, open a
 // moment after (the device plays late); a tap on her (Talk.liveInterrupt) opens it at once.
+// Silent, not muted: the SDK's mute stops the track, and with it muted and unmuted each turn
+// her answers came after ~7 s of "silence" instead of ~1 (2026-12-07). The microphone goes
+// through a gain here (every getUserMedia stream the SDK asks for), set to 0 or 1.
 let speaking = false, heldOpen = false
+const micGains = []
+const realGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+navigator.mediaDevices.getUserMedia = async (constraints) => {
+    const stream = await realGetUserMedia(constraints)
+    if (!constraints || !constraints.audio || !stream.getAudioTracks().length) return stream
+    const ctx = new AudioContext()
+    const gain = ctx.createGain()
+    const out = ctx.createMediaStreamDestination()
+    ctx.createMediaStreamSource(stream).connect(gain).connect(out)
+    micGains.push(gain)
+    // (the real tracks stop with the ones handed out)
+    for (const t of out.stream.getAudioTracks())
+        t.addEventListener("ended", () => stream.getTracks().forEach(r => r.stop()))
+    const origStop = MediaStreamTrack.prototype.stop
+    for (const t of out.stream.getAudioTracks())
+        t.stop = function () { stream.getTracks().forEach(r => r.stop()); ctx.close(); origStop.call(this) }
+    stream.getVideoTracks().forEach(v => out.stream.addTrack(v))
+    return out.stream
+}
+// Her voice louder (2026-12-07: "I have to turn it up a lot"): she came out at peaks near
+// -7 dBFS and -16 dBFS on average, ~8 dB under music. The SDK plays her through an <audio>
+// element (its volume stops at 1): its stream goes through a compressor and a gain here
+// instead, and the element itself is silent.
+const VOICE_GAIN = 2.2
+const srcObject = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "srcObject")
+// (the SDK keeps its element and may keep its stream from one conversation to the next, with
+// new tracks in it: each new stream or track is routed anew, and the last graph closed; one
+// routed once went silent from the second conversation on, 2026-12-07)
+function louder(el, stream) {
+    if (el.louder) {
+        el.louder.close().catch(() => {})
+        el.louder = null
+    }
+    if (!(stream instanceof MediaStream) || !stream.getAudioTracks().length) return
+    const ctx = new AudioContext({ latencyHint: "interactive" })
+    el.louder = ctx
+    const compressor = ctx.createDynamicsCompressor()
+    compressor.threshold.value = -18
+    compressor.knee.value = 12
+    compressor.ratio.value = 4
+    compressor.attack.value = 0.003
+    compressor.release.value = 0.2
+    const gain = ctx.createGain()
+    gain.gain.value = VOICE_GAIN
+    ctx.createMediaStreamSource(stream).connect(compressor).connect(gain).connect(ctx.destination)
+    if (ctx.state !== "running") ctx.resume().catch(() => {})
+    // (the element must play for the stream to flow, but silently)
+    el.volume = 0
+    if (!el.silenced) {
+        el.silenced = true
+        el.addEventListener("volumechange", () => { if (el.volume !== 0) el.volume = 0 })
+    }
+}
+Object.defineProperty(HTMLMediaElement.prototype, "srcObject", {
+    get() { return srcObject.get.call(this) },
+    set(stream) {
+        srcObject.set.call(this, stream)
+        louder(this, stream)
+        if (stream instanceof MediaStream && !stream.watched) {
+            stream.watched = true
+            const el = this
+            stream.addEventListener("addtrack", () => { if (srcObject.get.call(el) === stream) louder(el, stream) })
+        }
+    },
+    configurable: true,
+})
+function setMicOpen(open) {
+    for (const g of micGains) g.gain.value = open ? 1 : 0
+}
 function micForMode() {
     if (!conversation) return
-    if (speaking && talk.roomSpeaker && !heldOpen) conversation.setMicMuted(true)
-    else if (!speaking) setTimeout(() => { if (conversation && !speaking) conversation.setMicMuted(false) }, 700)
-    else conversation.setMicMuted(false)
+    if (speaking && talk.roomSpeaker && !heldOpen) setMicOpen(false)
+    else if (!speaking) setTimeout(() => { if (!speaking) setMicOpen(true) }, 700)
+    else setMicOpen(true)
 }
 
 function ask(request) {
@@ -103,13 +175,13 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
     })
     talk.liveContext.connect((text) => {
         context = text
-        if (conversation)
+        if (conversation && text)
             conversation.sendContextualUpdate(text)
     })
     talk.liveInterrupt.connect(() => {
         if (!conversation) return
         heldOpen = true
-        conversation.setMicMuted(false)
+        setMicOpen(true)
         conversation.sendUserActivity()
     })
     talk.liveChanged.connect(micForMode)

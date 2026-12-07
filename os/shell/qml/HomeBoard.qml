@@ -316,7 +316,7 @@ Flickable {
 
         FriggCard {
             id: frigg
-            kind: "frigg"; name: "Frigg"; sizes: [[4, 2], [2, 2], [4, 4]]
+            kind: "frigg"; name: Assistant.name; sizes: [[4, 2], [2, 2], [4, 4]]
             talk: board.talk
             onAsked: board.friggAsked()
             Placed { card: frigg }

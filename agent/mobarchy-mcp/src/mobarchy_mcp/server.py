@@ -13,6 +13,7 @@ import functools
 import inspect
 import json
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -1028,6 +1029,29 @@ def later_add(task: str, minutes: float = 0, at: str = "") -> dict:
     (2026-12-24T18:00). Write the task so it stands on its own: what to check or do, and what
     to tell the owner."""
     return _later("add", *([str(minutes)] if minutes else []), task, *(["--at", at] if at else []))
+
+
+@tool(Risk.ACT, "Change the assistant")
+def assistant_set(name: str = "", voice: str = "", language: str = "") -> str:
+    """The phone's voice assistant (ADR 0060), as the owner asks for it: name, what it is called
+    and calls itself ("call yourself Saga"); voice, "phone" (the phone's own speech) or
+    "elevenlabs" (ElevenLabs' live voice, where it is set up); language, "auto" (the phone's) or
+    a two-letter code ("speak English": en). Leave out what isn't to change. A new name takes
+    effect in the next conversation; it can be woken by its wake phrase only if a model for that
+    phrase exists."""
+    if not (name or voice or language):
+        raise ToolError("nothing to change: give a name, a voice or a language")
+    if voice and voice not in ("phone", "elevenlabs"):
+        raise ToolError('voice: "phone" or "elevenlabs"')
+    language = language.strip().lower()
+    if language and language != "auto" and not re.fullmatch(r"[a-z]{2}", language):
+        raise ToolError('language: "auto" or a two-letter code (no, en, ...)')
+    name = name.strip()
+    if len(name) > 40:
+        raise ToolError("the name is too long")
+    _run(["busctl", "--user", "call", "org.mobarchy.Shell", "/org/mobarchy/Frigg",
+          "org.mobarchy.Frigg", "SetAssistant", "sss", name, voice, language])
+    return "ok"
 
 
 @tool(Risk.READ, "Things to do later")
