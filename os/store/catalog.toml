@@ -24,6 +24,16 @@ category = "music"
 tested = ["comet"]
 
 [[app]]
+id = "nrk-radio"
+kind = "package"
+package = "mobarchy-radio"
+name = "NRK Radio"
+summary = "NRK's radio channels, live: Nyheter, P1, P2, P3 and more"
+category = "music"
+tested = ["comet"]
+note = "A radio card on the home screen of a wide screen (the inside of a fold): what is on, play and pause, and the channels. In Now playing, on the lock screen and in a car too, where next and previous change the channel."
+
+[[app]]
 id = "amberol"
 kind = "package"
 package = "amberol"

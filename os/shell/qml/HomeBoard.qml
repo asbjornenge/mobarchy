@@ -54,7 +54,8 @@ Flickable {
         { kind: "weather", cols: 2, rows: 1 }, { kind: "alarm", cols: 2, rows: 1 },
         { kind: "calendar", cols: 4, rows: 2 },
         { kind: "media", cols: 4, rows: 2 }, { kind: "recent", cols: 4, rows: 1 },
-        { kind: "messages", cols: 4, rows: 2 }, { kind: "battery", cols: 2, rows: 1 }]
+        { kind: "messages", cols: 4, rows: 2 }, { kind: "battery", cols: 2, rows: 1 },
+        { kind: "radio", cols: 4, rows: 2, screens: "wide" }]
     // the owner's widgets: id -> description
     readonly property var widgets: config.config.widgets || ({})
     readonly property var widgetIds: Object.keys(widgets)
@@ -343,6 +344,11 @@ Flickable {
             kind: "media"; name: qsTr("Now playing"); sizes: [[4, 2]]
             player: board.media; apps: board.apps
             Placed { card: media }
+        }
+        RadioCard {
+            id: radio
+            kind: "radio"; name: qsTr("Radio"); sizes: [[4, 2]]
+            Placed { card: radio }
         }
         RecentAppsCard {
             id: recent

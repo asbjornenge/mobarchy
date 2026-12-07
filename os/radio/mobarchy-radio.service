@@ -1,0 +1,7 @@
+[Unit]
+Description=NRK Radio: NRK's channels, live, as an MPRIS player (ADR 0059)
+
+[Service]
+Type=dbus
+BusName=org.mpris.MediaPlayer2.mobarchy_radio
+ExecStart=/usr/lib/mobarchy-radio/mobarchy-radio

@@ -62,7 +62,8 @@ DEFAULT_BOARD = [
     {"kind": "weather", "cols": 2, "rows": 1}, {"kind": "alarm", "cols": 2, "rows": 1},
     {"kind": "calendar", "cols": 4, "rows": 2},
     {"kind": "media", "cols": 4, "rows": 2}, {"kind": "recent", "cols": 4, "rows": 1},
-    {"kind": "messages", "cols": 4, "rows": 2}, {"kind": "battery", "cols": 2, "rows": 1}]
+    {"kind": "messages", "cols": 4, "rows": 2}, {"kind": "battery", "cols": 2, "rows": 1},
+    {"kind": "radio", "cols": 4, "rows": 2, "screens": "wide"}]
 OWN_KINDS = {e["kind"] for e in DEFAULT_BOARD}
 SCREENS = {"all", "wide", "narrow"}
 ALIGN = {"left", "center", "right"}

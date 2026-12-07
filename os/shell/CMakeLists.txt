@@ -73,6 +73,7 @@ qt_add_qml_module(mobarchy-shell
         src/contacts.cpp src/contacts.h
         src/logind.cpp src/logind.h
         src/mediaplayers.cpp src/mediaplayers.h
+        src/playlistplayer.cpp src/playlistplayer.h
         src/notifications.cpp src/notifications.h
         src/pinlock.cpp src/pinlock.h
         src/polkitagent.cpp src/polkitagent.h
@@ -156,6 +157,7 @@ qt_add_qml_module(mobarchy-shell
         qml/WeatherCard.qml
         qml/WeatherScene.qml
         qml/MediaCard.qml
+        qml/RadioCard.qml
         qml/NextAlarmCard.qml
         qml/MessagesCard.qml
         qml/BatteryCard.qml

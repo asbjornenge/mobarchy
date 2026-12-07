@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""NRK's radio channels, live (ADR 0059): a player the rest of the phone knows as any other.
+
+It is an MPRIS player (org.mpris.MediaPlayer2.mobarchy_radio, started by D-Bus when asked
+for): the shell's "Now playing" card, the lock screen and a car (AVRCP, the shell's player)
+control it. The channels are its playlists (org.mpris.MediaPlayer2.Playlists): the shell's
+radio card shows them to switch between; Next and Previous go to the next channel (a car's
+buttons). What is on now (NRK's live elements) is its metadata.
+
+The stream is NRK's own (psapi.nrk.no: the channel's manifest, HLS with AAC), played with
+GStreamer (playbin). The channel last played is kept (~/.local/state/mobarchy/radio.json);
+NRK Nyheter at first. Idle (stopped or paused) for a while, it goes away again.
+"""
+import json
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gst", "1.0")
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib, Gst  # noqa: E402
+
+BUS_NAME = "org.mpris.MediaPlayer2.mobarchy_radio"
+PATH = "/org/mpris/MediaPlayer2"
+API = "https://psapi.nrk.no"
+STATE = Path.home() / ".local/state/mobarchy/radio.json"
+IDLE_EXIT_S = 30 * 60
+NOW_EVERY_S = 30
+# NRK's channels (their ids at psapi.nrk.no), in the order shown
+CHANNELS = [
+    ("alltid_nyheter", "Nyheter"), ("p1", "P1"), ("p2", "P2"), ("p3", "P3"),
+    ("mp3", "mP3"), ("klassisk", "Klassisk"), ("jazz", "Jazz"), ("sport", "Sport"),
+]
+NAMES = dict(CHANNELS)
+
+IFACES = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Raise"/><method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
+    <property name="Identity" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/><method name="Previous"/><method name="Pause"/>
+    <method name="PlayPause"/><method name="Stop"/><method name="Play"/>
+    <method name="Seek"><arg name="Offset" type="x" direction="in"/></method>
+    <method name="SetPosition"><arg name="TrackId" type="o" direction="in"/><arg name="Position" type="x" direction="in"/></method>
+    <method name="OpenUri"><arg name="Uri" type="s" direction="in"/></method>
+    <signal name="Seeked"><arg name="Position" type="x"/></signal>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="LoopStatus" type="s" access="read"/>
+    <property name="Rate" type="d" access="read"/>
+    <property name="Shuffle" type="b" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Volume" type="d" access="read"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Playlists">
+    <method name="ActivatePlaylist"><arg name="PlaylistId" type="o" direction="in"/></method>
+    <method name="GetPlaylists">
+      <arg name="Index" type="u" direction="in"/><arg name="MaxCount" type="u" direction="in"/>
+      <arg name="Order" type="s" direction="in"/><arg name="ReverseOrder" type="b" direction="in"/>
+      <arg name="Playlists" type="a(oss)" direction="out"/>
+    </method>
+    <signal name="PlaylistChanged"><arg name="Playlist" type="(oss)"/></signal>
+    <property name="PlaylistCount" type="u" access="read"/>
+    <property name="Orderings" type="as" access="read"/>
+    <property name="ActivePlaylist" type="(b(oss))" access="read"/>
+  </interface>
+</node>
+"""
+
+
+def log(msg: str) -> None:
+    print(f"radio: {msg}", flush=True)
+
+
+def fetch(path: str) -> object:
+    req = urllib.request.Request(API + path, headers={"Accept": "application/json",
+                                                     "User-Agent": "mobarchy-radio"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def playlist_path(channel: str) -> str:
+    return f"/org/mobarchy/radio/{channel}"
+
+
+class Radio:
+    def __init__(self, loop: GLib.MainLoop):
+        self.loop = loop
+        self.conn: Gio.DBusConnection | None = None
+        try:
+            self.channel = json.loads(STATE.read_text()).get("channel", CHANNELS[0][0])
+        except (OSError, ValueError):
+            self.channel = CHANNELS[0][0]
+        if self.channel not in NAMES:
+            self.channel = CHANNELS[0][0]
+        self.status = "Stopped"
+        self.now = ""        # what is on (a programme, a song)
+        self.program = ""    # its programme
+        self.player = Gst.ElementFactory.make("playbin", "radio")
+        self.player.set_property("flags", self.player.get_property("flags") & ~0x1)  # no video
+        bus = self.player.get_bus()
+        bus.add_signal_watch()
+        bus.connect("message::error", self.on_error)
+        bus.connect("message::eos", self.on_error)
+        self.idle_since = time.monotonic()
+        GLib.timeout_add_seconds(NOW_EVERY_S, self.tick)
+        GLib.timeout_add_seconds(60, self.check_idle)
+
+    # --- playing -----------------------------------------------------------------------
+
+    def stream_url(self, channel: str) -> str:
+        m = fetch(f"/playback/manifest/channel/{channel}")
+        assets = (m.get("playable") or {}).get("assets") or []
+        if not assets:
+            raise OSError(f"{channel} is not playable now ({m.get('playability')})")
+        return assets[0]["url"]
+
+    def play(self) -> None:
+        try:
+            url = self.stream_url(self.channel)
+        except (OSError, ValueError, KeyError) as e:
+            log(f"no stream for {self.channel}: {e}")
+            self.set_status("Stopped")
+            return
+        self.player.set_state(Gst.State.NULL)
+        self.player.set_property("uri", url)
+        self.player.set_state(Gst.State.PLAYING)
+        self.set_status("Playing")
+        self.refresh_now()
+
+    def pause(self) -> None:
+        # (live radio: paused is stopped; Play starts it live again)
+        self.player.set_state(Gst.State.NULL)
+        self.set_status("Paused")
+
+    def stop(self) -> None:
+        self.player.set_state(Gst.State.NULL)
+        self.set_status("Stopped")
+
+    def switch(self, channel: str, start: bool = True) -> None:
+        if channel not in NAMES:
+            return
+        self.channel = channel
+        self.now = self.program = ""
+        try:
+            STATE.parent.mkdir(parents=True, exist_ok=True)
+            STATE.write_text(json.dumps({"channel": channel}))
+        except OSError:
+            pass
+        self.changed("org.mpris.MediaPlayer2.Playlists", ActivePlaylist=self.active_playlist())
+        if start or self.status == "Playing":
+            self.play()
+        else:
+            self.changed("org.mpris.MediaPlayer2.Player", Metadata=self.metadata())
+
+    def step(self, by: int) -> None:
+        ids = [c for c, _ in CHANNELS]
+        self.switch(ids[(ids.index(self.channel) + by) % len(ids)])
+
+    def on_error(self, _bus, msg) -> None:
+        if msg.type == Gst.MessageType.ERROR:
+            err, _ = msg.parse_error()
+            log(f"stream error: {err.message}")
+        else:
+            log("the stream ended")
+        if self.status == "Playing":
+            GLib.timeout_add_seconds(3, lambda: (self.play() if self.status == "Playing" else None) and False)
+
+    def set_status(self, status: str) -> None:
+        if status != "Playing":
+            self.idle_since = time.monotonic()
+        if status != self.status:
+            self.status = status
+            self.changed("org.mpris.MediaPlayer2.Player", PlaybackStatus=GLib.Variant("s", status),
+                         Metadata=self.metadata())
+
+    # --- what is on --------------------------------------------------------------------
+
+    def refresh_now(self) -> None:
+        try:
+            items = fetch(f"/channels/{self.channel}/liveelements/now")
+        except (OSError, ValueError) as e:
+            log(f"what is on: {e}")
+            return
+        present = next((i for i in items if i.get("relativeTimeType") == "Present"), None)
+        now, program = "", ""
+        if present:
+            program = present.get("programTitle") or ""
+            title, by = present.get("title") or "", present.get("description") or ""
+            now = f"{title} – {by}" if by and present.get("type") == "Music" else title
+        if (now, program) != (self.now, self.program):
+            self.now, self.program = now, program
+            self.changed("org.mpris.MediaPlayer2.Player", Metadata=self.metadata())
+
+    def tick(self) -> bool:
+        if self.status == "Playing":
+            self.refresh_now()
+        return True
+
+    def check_idle(self) -> bool:
+        if self.status != "Playing" and time.monotonic() - self.idle_since > IDLE_EXIT_S:
+            log("idle: going")
+            self.loop.quit()
+        return True
+
+    def metadata(self) -> GLib.Variant:
+        name = "NRK " + NAMES[self.channel]
+        title = self.now or self.program or name
+        artist = self.program if self.now and self.program and self.program != self.now else name
+        return GLib.Variant("a{sv}", {
+            "mpris:trackid": GLib.Variant("o", playlist_path(self.channel)),
+            "xesam:title": GLib.Variant("s", title),
+            "xesam:artist": GLib.Variant("as", [artist]),
+            "xesam:album": GLib.Variant("s", name),
+        })
+
+    def active_playlist(self) -> GLib.Variant:
+        return GLib.Variant("(b(oss))", (True, (playlist_path(self.channel), NAMES[self.channel], "")))
+
+    # --- D-Bus -------------------------------------------------------------------------
+
+    def changed(self, iface: str, **props) -> None:
+        if self.conn:
+            self.conn.emit_signal(None, PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                                  GLib.Variant("(sa{sv}as)", (iface, props, [])))
+
+    def get_property(self, conn, sender, path, iface, name):
+        player = {
+            "PlaybackStatus": GLib.Variant("s", self.status), "LoopStatus": GLib.Variant("s", "None"),
+            "Rate": GLib.Variant("d", 1.0), "Shuffle": GLib.Variant("b", False),
+            "Metadata": self.metadata(), "Volume": GLib.Variant("d", 1.0),
+            "Position": GLib.Variant("x", 0), "MinimumRate": GLib.Variant("d", 1.0),
+            "MaximumRate": GLib.Variant("d", 1.0),
+            **{k: GLib.Variant("b", True) for k in ("CanGoNext", "CanGoPrevious", "CanPlay", "CanPause", "CanControl")},
+            "CanSeek": GLib.Variant("b", False),
+        }
+        root = {
+            "CanQuit": GLib.Variant("b", True), "CanRaise": GLib.Variant("b", False),
+            "HasTrackList": GLib.Variant("b", False), "Identity": GLib.Variant("s", "NRK Radio"),
+            "SupportedUriSchemes": GLib.Variant("as", []), "SupportedMimeTypes": GLib.Variant("as", []),
+        }
+        playlists = {
+            "PlaylistCount": GLib.Variant("u", len(CHANNELS)),
+            "Orderings": GLib.Variant("as", ["UserDefined"]),
+            "ActivePlaylist": self.active_playlist(),
+        }
+        return {**root, **player, **playlists}.get(name)
+
+    def method(self, conn, sender, path, iface, member, params, invocation):
+        if member in ("Play",):
+            self.play()
+        elif member == "Pause":
+            self.pause()
+        elif member == "PlayPause":
+            self.pause() if self.status == "Playing" else self.play()
+        elif member == "Stop":
+            self.stop()
+        elif member == "Next":
+            self.step(1)
+        elif member == "Previous":
+            self.step(-1)
+        elif member == "Quit":
+            self.stop()
+            GLib.idle_add(self.loop.quit)
+        elif member == "ActivatePlaylist":
+            self.switch(params.unpack()[0].rsplit("/", 1)[-1])
+        elif member == "GetPlaylists":
+            index, count, _order, reverse = params.unpack()
+            lists = [(playlist_path(c), n, "") for c, n in CHANNELS]
+            if reverse:
+                lists.reverse()
+            invocation.return_value(GLib.Variant("(a(oss))", (lists[index:index + count],)))
+            return
+        invocation.return_value(None)
+
+
+def main() -> int:
+    Gst.init(None)
+    loop = GLib.MainLoop()
+    radio = Radio(loop)
+
+    def acquired(conn, name):
+        radio.conn = conn
+        node = Gio.DBusNodeInfo.new_for_xml(IFACES)
+        for iface in node.interfaces:
+            conn.register_object(PATH, iface, radio.method, radio.get_property, None)
+        log("ready")
+
+    Gio.bus_own_name(Gio.BusType.SESSION, BUS_NAME, Gio.BusNameOwnerFlags.NONE, acquired,
+                     None, lambda *a: loop.quit())
+    GLib.unix_signal_add(GLib.PRIORITY_HIGH, 15, loop.quit)
+    loop.run()
+    radio.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
