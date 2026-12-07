@@ -572,6 +572,9 @@ class BluetoothCall:
         self.procs: list[subprocess.Popen] = []
         self.threads: list[threading.Thread] = []
         self.play: subprocess.Popen | None = None
+        # the levels (peaks), logged now and then: where a silent call's audio stops
+        self.peaks = {"down": 0, "up": 0, "down_bytes": 0, "up_bytes": 0}
+        self.logged = time.monotonic()
 
     def start(self) -> None:
         hal = self.hal
@@ -622,6 +625,7 @@ class BluetoothCall:
             if not count:
                 continue
             samples = array.array("h", self.capture.data.read(count))
+            self.level("down", samples, count)
             for i, x in enumerate(samples):
                 y = x * BT_DOWNLINK_GAIN
                 samples[i] = 32767 if y > 32767 else -32768 if y < -32768 else y
@@ -667,6 +671,7 @@ class BluetoothCall:
             while len(pending) >= mono and not self.stopping:
                 m = array.array("h", pending[:mono])
                 pending = pending[mono:]
+                self.level("up", m, len(m) * 2)
                 stereo = array.array("h", bytes(len(m) * 4))
                 if not self.muted:
                     stereo[0::2] = m
@@ -678,6 +683,18 @@ class BluetoothCall:
                     if not self.stopping:
                         log(f"  uplink: {e}")
                     return
+
+    def level(self, way: str, samples, nbytes: int) -> None:
+        if samples:
+            self.peaks[way] = max(self.peaks[way], max(samples), -min(samples))
+        self.peaks[way + "_bytes"] += nbytes
+        now = time.monotonic()
+        if now - self.logged >= 10:  # (both threads: a race at worst logs twice)
+            p, self.peaks = self.peaks, {"down": 0, "up": 0, "down_bytes": 0, "up_bytes": 0}
+            self.logged = now
+            log(f"  10 s: downlink {p['down_bytes']} bytes, peak {p['down']}; "
+                f"uplink {p['up_bytes']} bytes, peak {p['up']}; to the device: "
+                + ("playing" if self.play and self.play.poll() is None else "not yet"))
 
     def spawn(self, argv, **kw) -> subprocess.Popen:
         p = subprocess.Popen(argv, **kw)

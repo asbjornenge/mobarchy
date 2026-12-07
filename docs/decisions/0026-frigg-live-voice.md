@@ -170,6 +170,13 @@ Tried on comet with a trial page in Bifrost first: "it works quite well: she hea
 it's more natural, I can interrupt her better", and she used the calendar through `phone`.
 The cost is ElevenLabs' agent minutes (the plan's; not known here).
 
+In the car (2026-12-06): her own words came back from its speakers through the phone's
+microphone as the owner's (the transcripts showed them), and each stopped her; the browser's
+echo cancelling does not take away a Bluetooth device's sound. With the sound in the room
+from a Bluetooth device that is not headphones (the output's form factor: car, speaker), the
+page mutes the microphone while she speaks, and opens it 0.7 s after (the device plays late);
+a tap on her opens it at once (`Talk.liveInterrupt`). Used in the car: not stopped by it.
+
 ## Consequences
 
 - Frigg is the agent with a voice, not a separate assistant: the same tools, permissions

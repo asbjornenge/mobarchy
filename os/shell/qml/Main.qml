@@ -19,6 +19,11 @@ QtObject {
         wake: shell.friggSettings.wake === "always"
               || shell.friggSettings.wake === "charging" && shell.system.charging
         locked: shell.lockScreen.shown
+        roomSpeaker: {
+            const out = shell.volume.outputs.find(o => o.name === shell.volume.output)
+            return !!out && out.kind === "bluetooth"
+                && !["headset", "headphone", "hearing-aid"].includes(out.form)
+        }
     }
     readonly property FriggSettings friggSettings: FriggSettings {}
     readonly property FriggLive friggLive: FriggLive { talk: shell.talk }

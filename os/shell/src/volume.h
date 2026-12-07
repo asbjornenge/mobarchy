@@ -19,7 +19,8 @@ class Volume : public QObject
     Q_PROPERTY(qreal volume READ volume WRITE setVolume NOTIFY changed)  // 0..1 (100 %)
     Q_PROPERTY(bool muted READ muted WRITE setMuted NOTIFY changed)
     Q_PROPERTY(bool available READ available NOTIFY changed)
-    // [{name, description, kind: "speaker" | "headphones" | "bluetooth"}], and the one in use
+    // [{name, description, kind: "speaker" | "headphones" | "bluetooth", form (the device's
+    // form factor, PipeWire's device.form_factor)}], and the one in use
     Q_PROPERTY(QVariantList outputs READ outputs NOTIFY outputsChanged)
     Q_PROPERTY(QString output READ output NOTIFY outputsChanged)
 

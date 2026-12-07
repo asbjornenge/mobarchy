@@ -441,6 +441,10 @@ void Talk::pause()
 
 void Talk::interrupt()
 {
+    if (m_liveOn) {
+        emit liveInterrupt();
+        return;
+    }
     send("interrupt");
 }
 

@@ -139,6 +139,8 @@ void Volume::refresh()
             {QStringLiteral("name"), QString::fromUtf8(sink->name)},
             {QStringLiteral("description"), QString::fromUtf8(sink->description)},
             {QStringLiteral("kind"), kindOf(sink)},
+            // (a Bluetooth device's kind: "headset", "headphone", "car", "speaker"...)
+            {QStringLiteral("form"), QString::fromUtf8(pa_proplist_gets(sink->proplist, PA_PROP_DEVICE_FORM_FACTOR))},
         });
     }, new Listing{this, {}});
     if (op)

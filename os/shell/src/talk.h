@@ -54,6 +54,10 @@ class Talk : public QObject
     // The phone is locked: "Hei Frigg" stays with her own engine there (Voice Match decides
     // what a voice may do; the live agent's phone tool reaches everything).
     Q_PROPERTY(bool locked MEMBER m_locked NOTIFY liveChanged)
+    // the sound in the room from a Bluetooth device (a car, a speaker: not headphones): the
+    // microphone hears her there and the browser's echo cancelling does not take it away, so
+    // the live page mutes it while she speaks (she is stopped with a tap then)
+    Q_PROPERTY(bool roomSpeaker MEMBER m_roomSpeaker NOTIFY liveChanged)
 
 public:
     explicit Talk(QObject *parent = nullptr);
@@ -125,6 +129,8 @@ signals:
     // what was said lately, for the live agent (its conversations start blank): the page gives
     // it to her as context
     void liveContext(const QString &text);
+    // a tap on her while she speaks live: the page opens the microphone for the owner
+    void liveInterrupt();
 
 private:
     void readEvents();
@@ -148,6 +154,7 @@ private:
     int m_failures = 0;     // quick exits in a row, waiting for the phrase
     bool m_liveOn = false;
     bool m_locked = false;
+    bool m_roomSpeaker = false;
     QString m_liveFirst;
     // The phone's agent, kept warm for the live conversation (`mobarchy-agent live serve`):
     // the "phone" tool's requests go to it.

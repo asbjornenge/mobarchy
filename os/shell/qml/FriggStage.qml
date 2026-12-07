@@ -275,7 +275,7 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: ({ starting: qsTr("Waking up …"), listening: qsTr("Listening"), thinking: qsTr("Thinking …"),
-                     speaking: qsTr("Speaking  ·  talk to interrupt") })[stage.talk.state]
+                     speaking: stage.talk.roomSpeaker ? qsTr("Speaking  ·  tap to interrupt") : qsTr("Speaking  ·  talk to interrupt") })[stage.talk.state]
                   ?? (stage.talk.talking ? "" : qsTr("Tap her to talk"))
             color: Theme.muted
             font { family: Theme.font; pixelSize: 14 }

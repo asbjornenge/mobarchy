@@ -11,6 +11,17 @@ let talk = null, conversation = null, wanted = false
 let context = ""        // what was said lately (Talk.liveContext), given once she is connected
 const pending = {}      // the phone tool's calls waiting for their answer, by id
 let nextId = 0
+// Sound in the room from a Bluetooth device (Talk.roomSpeaker: a car, a speaker): the
+// microphone hears her from it, the echo cancelling does not take it away, and her own words
+// came back as the owner's and stopped her (2026-12-05). Muted while she speaks then, open a
+// moment after (the device plays late); a tap on her (Talk.liveInterrupt) opens it at once.
+let speaking = false, heldOpen = false
+function micForMode() {
+    if (!conversation) return
+    if (speaking && talk.roomSpeaker && !heldOpen) conversation.setMicMuted(true)
+    else if (!speaking) setTimeout(() => { if (conversation && !speaking) conversation.setMicMuted(false) }, 700)
+    else conversation.setMicMuted(false)
+}
 
 function ask(request) {
     return new Promise((resolve) => {
@@ -51,7 +62,12 @@ async function begin() {
                 if (details && details.reason === "agent") talk.liveFinished()
                 else talk.liveEnded()
             },
-            onModeChange: (m) => talk.liveState(m.mode === "speaking" ? "speaking" : "listening"),
+            onModeChange: (m) => {
+                speaking = m.mode === "speaking"
+                if (!speaking) heldOpen = false
+                micForMode()
+                talk.liveState(speaking ? "speaking" : "listening")
+            },
             onMessage: (m) => m.source === "user" ? talk.liveHeard(m.message) : talk.liveSaid(m.message),
             onError: (e) => talk.liveError(String(e && e.message || e)),
         })
@@ -90,6 +106,13 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
         if (conversation)
             conversation.sendContextualUpdate(text)
     })
+    talk.liveInterrupt.connect(() => {
+        if (!conversation) return
+        heldOpen = true
+        conversation.setMicMuted(false)
+        conversation.sendUserActivity()
+    })
+    talk.liveChanged.connect(micForMode)
     talk.phoneAnswered.connect((id, answer) => {
         const resolve = pending[id]
         delete pending[id]
