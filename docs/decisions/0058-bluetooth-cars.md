@@ -95,6 +95,26 @@ fails as BAD_TYPE (the output stream's callbacks are left out by the parcelable'
 10 ms burst, all to be written each time (half was dropped once: choppy speech); each
 direction in its own thread (one loop lost 40 % of the downlink while writing the uplink).
 
+## Links through the phone's sleep (2026-12-07)
+
+The car dropped every few seconds whenever the screen was off, and at its start fell back to
+another phone: at each suspend the kernel's Bluetooth core drops every link and pauses page
+scan (`hci_suspend_sync`, its PM notifier), and with no wakeup hook in the driver (H4 on a
+UART) it does not wake for them (351 suspends in one drive, the link gone each time). Android
+leaves the links to the controller, which wakes the host when the other end sends. Here too:
+
+- `bt_keep_links` (devices/comet/kernel, an out-of-tree module, the GKI tree untouched): the
+  controller's PM notifier taken out once it is up (as `HCI_QUIRK_NO_SUSPEND_NOTIFIER` does for
+  a driver that asks).
+- The bring-up (`/usr/lib/mobarchy/bluetooth`) sets up the wake lines as Pixel's own
+  configuration does: nitrous' LPM (`/proc/bluetooth/sleep/lpm`: the host-wake interrupt, a
+  wakeup source), the chip's sleep mode with HOST_WAKE (`firmware_config.json`'s
+  `hci_setup_low_power_mode`), and the UART kept up through suspend (exynos_tty's
+  `uart_dbg` 8, Pixel's `ApmUartSkipSuspend`). DEV_WAKE is held (`btwrite` 1): the kernel sends
+  without asking for it, so the chip stays awake (Android lets it sleep between sends).
+
+Seen in the car: connected with the screen off, music after.
+
 ## Open
 
 - **A connection without music** (2026-11-25, one of two that the car made by itself): BlueZ's
@@ -104,3 +124,5 @@ direction in its own thread (one loop lost 40 % of the downlink while writing th
   WirePlumber chose it. Busy was seen at the first pairing too, where music worked, so why A2DP
   was missing is not known yet.
 - **Calls in the car:** answering and hanging up from the car not tried yet.
+- **The chip awake all the time** (DEV_WAKE held): letting it sleep needs DEV_WAKE raised before
+  each send, which the kernel's H4 path does not do.

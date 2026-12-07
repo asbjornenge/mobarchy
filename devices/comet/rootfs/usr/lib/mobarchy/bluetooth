@@ -8,6 +8,14 @@ the UART stays open here, which keeps it attached). The kernel's Broadcom driver
 can't do this here: with the line discipline it runs the UART at 115200 baud (~11 KB/s),
 too slow for music (AAC is ~32 KB/s), and its firmware download takes 85 s.
 
+Its links are kept through the phone's sleep, as on Android (ADR 0058): the chip wakes the
+phone when the other end sends (its sleep mode with the host-wake line, as Pixel's own
+firmware_config.json sets it up; nitrous' host-wake interrupt, /proc/bluetooth/sleep/lpm),
+the UART stays up through suspend (exynos_tty's "skip suspend", Pixel's
+ApmUartSkipSuspend), and the kernel's Bluetooth core leaves the controller alone at
+suspend (bt_keep_links, devices/comet/kernel: it dropped every link at each suspend).
+The chip's own wake line (DEV_WAKE) is held: the kernel sends without asking for it.
+
 The service follows the controller's power switch, the nitrous rfkill (Bluetooth on/off,
 flight mode):
   unblocked -> bring up and attach
@@ -42,6 +50,16 @@ BCM_UPDATE_BAUD = 0xFC18
 BCM_WRITE_SCO_PCM_INT_PARAM = 0xFC1C
 BCM_DOWNLOAD_MINIDRIVER = 0xFC2E
 BCM_LAUNCH_RAM = 0xFC4E
+BCM_SET_SLEEP_MODE = 0xFC27
+# firmware_config.json's hci_setup_low_power_mode: UART sleep mode, host and controller idle
+# thresholds 24 (x 12.5 ms), BT_WAKE and HOST_WAKE active high, the host may sleep during
+# SCO, sleep mode combined with LPM; no tristate, break, pulsed wake.
+SLEEP_MODE = bytes([1, 24, 24, 1, 1, 1, 1, 0, 0, 0, 0, 0])
+LPM = Path("/proc/bluetooth/sleep/lpm")
+BTWRITE = Path("/proc/bluetooth/sleep/btwrite")
+UART_DBG = Path("/sys/class/tty/ttySAC18/device/uart_dbg")
+UART_SKIP_SUSPEND = "8"                                 # exynos_tty's uart_dbg command
+KEEP_LINKS = Path("/sys/module/bt_keep_links/parameters/apply")
 BAUD = {115200: termios.B115200, 4_000_000: termios.B4000000}
 N_HCI = 15                                              # line discipline
 HCIUARTSETPROTO = 0x400455C8                            # _IOW('U', 200, int)
@@ -144,9 +162,36 @@ def bring_up() -> None:
             hci.command(BCM_WRITE_BDADDR, bytes.fromhex(addr.replace(":", ""))[::-1])
         except OSError:
             log("no bt_addr from the bootloader: keeping Broadcom's default address")
+        # The wake lines: nitrous' host-wake interrupt armed and DEV_WAKE held (LPM on, a
+        # send under way that never ends), then the chip's sleep mode, which signals
+        # HOST_WAKE before it sends
+        try:
+            LPM.write_text("1")
+            BTWRITE.write_text("1")
+            hci.command(BCM_SET_SLEEP_MODE, SLEEP_MODE)
+        except (OSError, TimeoutError, RuntimeError) as e:
+            log(f"no low-power mode (links drop while the phone sleeps): {e}")
     finally:
         hci.close()
     log(f"controller up in {time.monotonic() - t0:.1f} s")
+
+
+def keep_links() -> None:
+    """The UART up through suspend, and the kernel's suspend handling off for the
+    controller, once it is up (bluetoothd powers it on)."""
+    try:
+        UART_DBG.write_text(UART_SKIP_SUSPEND)
+    except OSError as e:
+        log(f"the UART is suspended with the phone: {e}")
+    subprocess.run(["modprobe", "bt_keep_links"], capture_output=True)
+    for _ in range(50):
+        try:
+            KEEP_LINKS.write_text("1")
+            log("links kept through suspend")
+            return
+        except OSError:
+            time.sleep(0.2)  # (not up yet)
+    log("links not kept through suspend: bt_keep_links found no controller up")
 
 
 def rfkill_index() -> int | None:
@@ -194,6 +239,7 @@ class Controller:
                 break
             time.sleep(0.1)
         log("attached")
+        keep_links()
 
     def detach(self) -> None:
         if not self.uart:
